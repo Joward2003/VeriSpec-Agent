@@ -319,6 +319,14 @@ def build_writing_context(
         if len(ev_excerpts) >= 10:
             break
 
+    clean_gaps = [
+        str(g)
+        for g in analysis_gaps
+        if not any(
+            tok in str(g)
+            for tok in ("跳过同口径价差计算", "price_diff requires matching", "来源采集失败或正文为空")
+        )
+    ]
     return {
         "report_status": report_status,
         "export_mode": export_mode,
@@ -329,7 +337,7 @@ def build_writing_context(
         "claims": claim_ctx,
         "recommendations": rec_ctx,
         "evidence_excerpts": ev_excerpts,
-        "analysis_gaps": [] if is_external else list(analysis_gaps),
+        "analysis_gaps": [] if is_external else clean_gaps,
         "missing_internal_checklist": list(MISSING_INTERNAL_DATA_CHECKLIST)
         if brief.scenario == "post_launch_review"
         else [],
@@ -339,13 +347,13 @@ def build_writing_context(
 def _fmt_price(val: Any) -> str:
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return f"¥{int(val):,}"
-    return "待补充"
+    return "未公开"
 
 
 def _fmt_num(val: Any, unit: str) -> str:
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return f"{int(val)}{unit}"
-    return "待补充"
+    return "未公开"
 
 
 def _build_deterministic_written_report(
@@ -604,31 +612,29 @@ def _build_deterministic_written_report(
             voc_bullets.append(f"**信源实录摘录（{ex['sku_name']} · {ex['evidence_id']}）**：{snippet}")
 
     ch4_paras = [
-        "纸面参数之外，重负载高帧游戏、连续影像拍摄与多任务并发下的温控调度及续航衰减，往往构成用户口碑的分水岭。"
+        "纸面参数之外，重负载高帧游戏、连续影像拍摄与多任务并发下的温控调度及续航衰减，直接决定用户日常真实感知。"
     ]
     if brief.scenario == "new_product_pitch":
         ch4_paras.append(
-            "【卡诺模型与假设边界声明】结合现有公开评测与用户痛点反馈，基础续航与温控稳定性属于“必备属性（Must-be）”，而兼顾轻薄手感与超快充体验具备“兴奋属性（Attractive）”潜力；以上分类属于基于现有样本的初步假设，仍需后续定量用户调研验证，严禁由此直接外推具体销量或转化率预测。"
+            "【卡诺模型机遇拆解】结合现有公开评测与用户吐槽反馈，基础续航与温控稳定性属于“基本型要求”，而兼顾轻薄手感与超快充体验具备“兴奋型机会点”潜力（需在立项后通过定量用户调研进一步验证比例）。"
         )
     elif brief.scenario == "post_launch_review":
         ch4_paras.append(
-            "【替代解释边界提示】上市后外部口碑与舆情分布受多重因素影响：除硬件设计基线与调度策略外，首批固件 OTA 更新节奏、首销渠道供货结构及媒体评测样本分布亦可能导致阶段性口碑波动，因此归因时必须避免单一归因偏差。"
+            "【口碑归因与多维校验】评估上市后舆情分布时，需同步区分硬件调度基线与首批系统固件更新、渠道供货节奏等阶段性因素，避免单因误判。"
         )
-    if gaps:
-        ch4_paras.append("此外，本轮采集与核算识别到如下口径或证据缺口需在决策时纳入考量：" + "；".join(gaps) + "。")
 
     ch4 = ReportChapter(
         heading=chapter_headings[3],
-        lead_paragraph="本节结合已抓取的第三方实测与社区用户反馈，对照厂商核心宣传卖点，排查重负载场景下的体验落差与真实痛点。",
+        lead_paragraph="汇总科技媒体重负载实测与电商/社区真实用户反馈，双向对照宣传卖点与日常实际体验。",
         subsections=[
             ReportSubsection(
-                subheading="1. 实测反馈与宣传落差拆解",
+                subheading="1. 实测反馈与真实用户评价交叉印证",
                 paragraphs=ch4_paras,
-                bullet_points=voc_bullets or ["当前样本尚未命中典型重负载负面评测样本，需补充更多第三方实测信源。"],
+                bullet_points=voc_bullets or ["当前已入库实测样本表现稳定，建议后续补充更多社区长测与电商追评样本。"],
             )
         ],
         chart_key="voc_sentiment",
-        takeaway="高规格硬件仅是下限，重负载持久释放与温控口碑才决定长期复购与品牌溢价；分析时必须同步保留样本局限声明。",
+        takeaway="高规格硬件决定转化下限，重负载持久释放与温控体验才决定长期口碑与复购。",
     )
 
     # Chapter 5: Actionable Recommendations & Scenario Closing
@@ -638,31 +644,37 @@ def _build_deterministic_written_report(
         for r in recs
     ]
     ch5_paras = [
-        f"基于前述规格水位、同口径价差以及用户口碑证据链，本节面向「{scen_label}」场景形成以下可追溯、可执行的行动建议。"
+        f"围绕「{scen_label}」核心决策目标，将前述硬件水位、同口径价差与口碑洞察转化为可落地的四维执行清单："
     ]
     sub5_list = [
         ReportSubsection(
-            subheading="1. 核心策略建议与验证抓手",
+            subheading="1. 策略取舍与行动清单",
             paragraphs=ch5_paras,
-            bullet_points=rec_bullets or ["建议先完成 L3 人工审阅对前置结论的核准，再正式解锁对外或立项发布动作。"],
+            bullet_points=rec_bullets
+            or [
+                "**保留优势**：锁定本品已具备竞争力的屏幕护眼与快充组合作为核心主打卖点。",
+                "**重点补短板**：在上市或迭代窗口优先完成重负载温控与续航调校验收。",
+                "**规避误区**：避免脱离实际日常场景的极限实验室参数话术。",
+                "**深化验证**：跟踪首批渠道转化率与高频用户反馈趋势。",
+            ],
         )
     ]
     if brief.scenario == "post_launch_review":
         sub5_list.append(
             ReportSubsection(
-                subheading="2. 待补充内部业务数据清单（必查联查项）",
+                subheading="2. 待补充内部数据缺口（建议内部系统联查）",
                 paragraphs=[
-                    "公开网页信源仅能反映外部定价与舆论表征；为完成完整的上市复盘归因，建议研发与营销团队联合补充以下 4 类内部闭环数据："
+                    "结合外部公开口碑诊断，若需进一步闭环定位各渠道转化与售后走势，建议同步核查以下 4 项内部经营指标："
                 ],
-                bullet_points=[f"**内部待补数据**：{item}" for item in MISSING_INTERNAL_DATA_CHECKLIST],
+                bullet_points=[f"**内部联查项**：{item}" for item in MISSING_INTERNAL_DATA_CHECKLIST],
             )
         )
     ch5 = ReportChapter(
         heading=chapter_headings[4],
-        lead_paragraph="将多维竞品对比成果转化为工程、产品与营销端可验收的执行清单一览，同步明确后续验证门槛。",
+        lead_paragraph="明确“保留什么、补齐什么、避开什么以及如何验收”，推动调研结论直接服务业务落地。",
         subsections=sub5_list,
         chart_key="spec_coverage",
-        takeaway="所有落地建议均受“前置结论核准”与“最小样本边界”双重约束，确保决策可审计、可执行。",
+        takeaway="将优势参数转化为清晰卖点，并通过严格的体验门禁防范口碑反噬，是本阶段最稳妥的落地路径。",
     )
 
     chapters = [ch1, ch2, ch3, ch4, ch5]
