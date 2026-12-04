@@ -1,0 +1,13 @@
+# Bounded research & verification budgets (v2.1)
+research:
+  max_supplementation_rounds_per_subquestion: 1
+  max_claim_rewrites: 2
+
+# SWE-agent style circuit breakers for sandbox sub-agents
+subagent:
+  max_consecutive_tool_errors: 3
+  max_repeat_same_error: 2
+  max_tool_calls_per_subagent: 12
+  error_memory_keep_recent_pairs: 2
+  error_head_lines: 15
+  error_tail_lines: 50

@@ -1,0 +1,24 @@
+category: smartphone
+standard_fields:
+  - name: price_cny
+    unit: CNY
+    description: "Official or channel price in CNY under locked comparable conditions"
+  - name: ram_gb
+    unit: GB
+  - name: storage_gb
+    unit: GB
+    conversions:
+      TB: 1024
+      GB: 1
+  - name: battery_mah
+    unit: mAh
+  - name: charging_w
+    unit: W
+  - name: display_refresh_hz
+    unit: Hz
+  - name: weight_g
+    unit: g
+
+multi_variable_attribution_guards:
+  - pair: [ram_gb, storage_gb]
+    rule: "When both RAM and storage change between SKUs, report total price difference only; never attribute full premium to storage or RAM alone."

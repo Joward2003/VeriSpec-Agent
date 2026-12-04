@@ -1,0 +1,1555 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VeriSpec · 证据审阅工作台</title>
+  <style>
+    :root {
+      --bg: #F4F6F8;
+      --surface: #FFFFFF;
+      --surface-soft: #F8FAFC;
+      --surface-tint: #EEF3FC;
+      --border: #D9E0E8;
+      --border-strong: #C2CDD9;
+      --ink: #14243A;
+      --ink-2: #334155;
+      --muted: #64748B;
+      --cobalt: #2459C8;
+      --cobalt-hover: #1D4ED8;
+      --green: #15803D;
+      --green-bg: #ECFDF5;
+      --green-bd: #BBF7D0;
+      --amber: #B47B2B;
+      --amber-bg: #FFFBEB;
+      --amber-bd: #FDE68A;
+      --red: #B91C1C;
+      --red-bg: #FEF2F2;
+      --red-bd: #FECACA;
+      --rail-w: 208px;
+      --header-h: 56px;
+      --footer-h: 52px;
+      --radius: 8px;
+      --shadow-sm: 0 1px 2px rgba(20, 36, 58, 0.05);
+      --shadow-md: 0 8px 24px rgba(20, 36, 58, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    button { font: inherit; cursor: pointer; }
+    input, textarea { font: inherit; }
+
+    /* Global Fixed Top Header (56px) */
+    .topbar {
+      height: var(--header-h);
+      flex: 0 0 var(--header-h);
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: 0 18px;
+      gap: 12px;
+      z-index: 20;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-lockup {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1;
+    }
+    .brand-divider {
+      width: 1px;
+      height: 16px;
+      background: var(--border-strong);
+      flex-shrink: 0;
+    }
+    .phase-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .run-subtitle {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 4-Step Stepper */
+    .stepper {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+    }
+    .step-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .step-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .step-item.done { color: var(--green); }
+    .step-item.done .step-dot {
+      background: var(--green-bg);
+      color: var(--green);
+      border: 1px solid var(--green-bd);
+    }
+    .step-item.active { color: var(--cobalt); font-weight: 700; }
+    .step-item.active .step-dot {
+      background: var(--cobalt);
+      color: #FFFFFF;
+    }
+    .step-sep { color: var(--border-strong); font-size: 11px; }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+    }
+    .status-pill.pending { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .status-pill.approved { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
+    .status-pill.rejected { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+    .mode-pill {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    /* Main 3-Column Shell */
+    .shell {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* Collapsible Left Rail (208px <-> 64px) */
+    .left-rail {
+      width: var(--rail-w);
+      flex: 0 0 var(--rail-w);
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: width 150ms ease, flex-basis 150ms ease;
+      overflow: hidden;
+    }
+    body.rail-collapsed .left-rail {
+      width: 64px;
+      flex-basis: 64px;
+    }
+    .rail-top { padding: 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .rail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 4px 8px;
+    }
+    .rail-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .rail-toggle {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+    .rail-toggle:hover { background: var(--surface-tint); border-color: var(--cobalt); color: var(--cobalt); }
+    .rail-nav-btn {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      border-radius: 7px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      text-align: left;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .rail-nav-btn:hover { background: var(--surface-soft); }
+    .rail-nav-btn.active {
+      background: var(--surface-tint);
+      border-color: #C7D7F9;
+      color: var(--cobalt);
+      font-weight: 700;
+    }
+    .rail-nav-left { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+    .rail-icon {
+      width: 20px;
+      text-align: center;
+      flex-shrink: 0;
+      font-size: 13px;
+    }
+    .rail-count {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .rail-nav-btn.active .rail-count {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+    }
+    body.rail-collapsed .rail-brand,
+    body.rail-collapsed .rail-label,
+    body.rail-collapsed .rail-count,
+    body.rail-collapsed .rail-meta-detail { display: none; }
+    body.rail-collapsed .rail-head { justify-content: center; }
+    body.rail-collapsed .rail-nav-btn { justify-content: center; padding: 9px 6px; }
+
+    .rail-bottom {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-soft);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .rail-meta-line { margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Center + Right Split Workspace */
+    .workspace {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(430px, 1.05fr) minmax(380px, 0.95fr);
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Middle Column: Claims / Matrix / Summary */
+    .center-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .center-toolbar {
+      flex: 0 0 auto;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .filter-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .filter-pill.active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #FFFFFF;
+    }
+    .kbd-hint { font-size: 11px; color: var(--muted); }
+    .kbd {
+      display: inline-block;
+      padding: 0 5px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface-soft);
+      font-size: 10px;
+      color: var(--ink-2);
+    }
+
+    .center-scroll {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 14px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* Cards & Claim Rows */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+    .card-hd {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+    .card-sub { font-size: 11px; color: var(--muted); }
+    .card-bd { padding: 12px 14px; }
+
+    .claim-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .claim-card:hover { border-color: var(--border-strong); }
+    .claim-card.selected {
+      border-color: var(--cobalt);
+      box-shadow: 0 0 0 2px rgba(36, 89, 200, 0.12);
+    }
+    .claim-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .claim-id { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+    }
+    .badge.l1 { background: #EFF6FF; color: #1D4ED8; border-color: #BFDBFE; }
+    .badge.l2 { background: #F0FDF4; color: #15803D; border-color: #BBF7D0; }
+    .badge.l3 { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .badge.ok { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .badge.bad { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+
+    .claim-stmt {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 8px;
+    }
+    .src-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .src-chip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid #C7D7F9;
+      background: var(--surface-tint);
+      color: var(--cobalt);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .src-chip:hover { background: #DCE7FB; }
+    .src-chip.active { background: var(--cobalt); color: #FFFFFF; border-color: var(--cobalt); }
+
+    /* Formula / Worksheet Accordion */
+    .ws-box {
+      margin-top: 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-soft);
+      overflow: hidden;
+    }
+    .ws-summary {
+      padding: 7px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+      background: var(--surface-soft);
+      border: 0;
+      width: 100%;
+      text-align: left;
+    }
+    .ws-detail { padding: 8px 10px; border-top: 1px solid var(--border); font-size: 12px; display: none; }
+    .ws-box.open .ws-detail { display: block; }
+    .ws-pre {
+      margin: 6px 0 0;
+      padding: 8px;
+      border-radius: 5px;
+      background: #0F172A;
+      color: #E2E8F0;
+      font-size: 11px;
+      overflow-x: auto;
+    }
+
+    /* Verification & Action Controls */
+    .claim-checks {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      margin-top: 6px;
+    }
+    .action-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+    .btn-sm {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+    }
+    .btn-sm:hover { border-color: var(--border-strong); background: var(--surface-soft); }
+    .btn-approve.active { background: var(--green); border-color: var(--green); color: #FFFFFF; }
+    .btn-revision.active { background: var(--amber); border-color: var(--amber); color: #FFFFFF; }
+    .btn-reject.active { background: var(--red); border-color: var(--red); color: #FFFFFF; }
+
+    .taxonomy-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tax-chip {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--muted);
+    }
+    .tax-chip.active {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: var(--amber);
+      font-weight: 600;
+    }
+    .comment-input {
+      width: 100%;
+      margin-top: 8px;
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--ink);
+      background: var(--surface);
+    }
+    .comment-input:focus { outline: none; border-color: var(--cobalt); }
+
+    /* Recommendations & 5-stage Context */
+    .rec-item {
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-bottom: 8px;
+      background: var(--surface-soft);
+    }
+    .rec-item.blocked {
+      border-color: var(--amber-bd);
+      background: var(--amber-bg);
+    }
+    .rec-item:last-child { margin-bottom: 0; }
+    .narrative-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .narrative-item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .narrative-k { font-weight: 700; color: var(--ink); margin-bottom: 2px; }
+
+    /* Spec Parameter Matrix Table (Elicit Style) */
+    .matrix-wrap { overflow-x: auto; }
+    table.matrix {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    table.matrix th, table.matrix td {
+      padding: 7px 9px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      white-space: nowrap;
+    }
+    table.matrix th {
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 11px;
+    }
+    table.matrix tr:hover td { background: #F8FAFF; }
+
+    /* Right Column: Standalone Snapshot Reader */
+    .right-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--surface);
+    }
+    .snapshot-bar {
+      flex: 0 0 auto;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .snapshot-meta { min-width: 0; }
+    .snapshot-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .snapshot-domain {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .quote-banner {
+      flex: 0 0 auto;
+      padding: 8px 14px;
+      background: var(--amber-bg);
+      border-bottom: 1px solid var(--amber-bd);
+      font-size: 12px;
+      color: #78350F;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .snapshot-frame-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      background: #FFFFFF;
+    }
+    #snapshot-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    /* Bottom Fixed Action Footer */
+    .footer-bar {
+      height: var(--footer-h);
+      flex: 0 0 var(--footer-h);
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 25;
+    }
+    .footer-status { font-size: 12px; color: var(--muted); }
+    .footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      position: relative;
+    }
+    .btn-outline {
+      padding: 7px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .btn-outline:hover { background: var(--surface-soft); border-color: var(--ink); }
+    .btn-primary {
+      padding: 7px 15px;
+      border-radius: 7px;
+      border: 1px solid var(--cobalt);
+      background: var(--cobalt);
+      color: #FFFFFF;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .btn-primary:hover { background: var(--cobalt-hover); }
+
+    .export-menu {
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 8px);
+      width: 250px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: var(--shadow-md);
+      padding: 6px;
+      display: none;
+      z-index: 40;
+    }
+    .export-menu.open { display: block; }
+    .menu-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .menu-item:hover { background: var(--surface-tint); color: var(--cobalt); }
+    .menu-item-sub { font-size: 11px; color: var(--muted); }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 1024px) {
+      body { overflow: auto; }
+      .workspace { grid-template-columns: 1fr; overflow: visible; }
+      .right-pane { min-height: 460px; border-top: 1px solid var(--border); }
+    }
+
+    @media print {
+      .topbar, .left-rail, .center-toolbar, .footer-bar, .action-btns, .taxonomy-row, .comment-input {
+        display: none !important;
+      }
+      body, .shell, .workspace, .center-pane, .center-scroll {
+        height: auto !important;
+        overflow: visible !important;
+        display: block !important;
+        background: #FFFFFF !important;
+      }
+      .right-pane { display: none !important; }
+      .claim-card, .card { break-inside: avoid; box-shadow: none; margin-bottom: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Fixed 56px Global Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-lockup" aria-label="VeriSpec">
+        <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="28" height="28" rx="7" fill="#14243A"/>
+          <circle cx="13" cy="13" r="6.5" stroke="#38BDF8" stroke-width="2"/>
+          <path d="M10.4 13.1L12.3 15L16.1 10.9" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M18 18L21.5 21.5" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">VeriSpec</span>
+      </div>
+      <span class="brand-divider"></span>
+      <span class="phase-title">证据审阅</span>
+      <span class="run-subtitle" id="header-run-subtitle">—</span>
+    </div>
+
+    <nav class="stepper" aria-label="研究流程步骤">
+      <span class="step-item done"><span class="step-dot">✓</span>需求</span>
+      <span class="step-sep">→</span>
+      <span class="step-item done"><span class="step-dot">✓</span>计划</span>
+      <span class="step-sep">→</span>
+      <span class="step-item done"><span class="step-dot">✓</span>执行</span>
+      <span class="step-sep">→</span>
+      <span class="step-item active"><span class="step-dot">4</span>审阅</span>
+    </nav>
+
+    <div class="topbar-right">
+      <span class="mode-pill mono" id="header-mode-badge">—</span>
+      <span class="status-pill pending" id="header-status-pill">待审阅</span>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- Collapsible Left Rail -->
+    <aside class="left-rail" aria-label="视图导航">
+      <div class="rail-top">
+        <div class="rail-head">
+          <span class="rail-brand">VeriSpec</span>
+          <button type="button" class="rail-toggle" id="rail-toggle-btn" title="折叠/展开导航 ([)">⇄</button>
+        </div>
+
+        <button type="button" class="rail-nav-btn active" data-nav="claims">
+          <span class="rail-nav-left"><span class="rail-icon">☑</span><span class="rail-label">结论审阅</span></span>
+          <span class="rail-count" id="nav-claims-count">0</span>
+        </button>
+
+        <button type="button" class="rail-nav-btn" data-nav="matrix">
+          <span class="rail-nav-left"><span class="rail-icon">⊞</span><span class="rail-label">参数矩阵</span></span>
+          <span class="rail-count" id="nav-matrix-count">0</span>
+        </button>
+
+        <button type="button" class="rail-nav-btn" data-nav="narrative">
+          <span class="rail-nav-left"><span class="rail-icon">≡</span><span class="rail-label">五段式摘要</span></span>
+          <span class="rail-count" id="nav-ws-count">0</span>
+        </button>
+      </div>
+
+      <div class="rail-bottom">
+        <div class="rail-meta-detail">
+          <div class="rail-meta-line mono" id="rail-run-id">run_id: —</div>
+          <div class="rail-meta-line tabular" id="rail-versions">Plan v1 · Report v1</div>
+          <div class="rail-meta-line mono" id="rail-sha">sha256: —</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Middle + Right 2-Pane Audit Area -->
+    <main class="workspace">
+      <section class="center-pane">
+        <div class="center-toolbar">
+          <div class="filter-pills" id="claim-filters">
+            <button type="button" class="filter-pill active" data-filter="all">全部 <span class="tabular" id="f-all">0</span></button>
+            <button type="button" class="filter-pill" data-filter="pending">待审 <span class="tabular" id="f-pending">0</span></button>
+            <button type="button" class="filter-pill" data-filter="approved">已批 <span class="tabular" id="f-approved">0</span></button>
+            <button type="button" class="filter-pill" data-filter="issues">需调整 <span class="tabular" id="f-issues">0</span></button>
+          </div>
+          <span class="kbd-hint"><span class="kbd">j</span>/<span class="kbd">k</span> 切换结论 · <span class="kbd">[</span> 折叠导航</span>
+        </div>
+
+        <div class="center-scroll">
+          <!-- View 1: Claims & Cascading Recommendations -->
+          <div id="view-claims">
+            <div id="claims-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+            <div class="card" style="margin-top:12px;">
+              <div class="card-hd">
+                <span class="card-title">行动建议（级联门禁）</span>
+                <span class="card-sub" id="rec-summary-hint">前置结论未全数批准时自动降级阻断</span>
+              </div>
+              <div class="card-bd" id="recommendations-box"></div>
+            </div>
+
+            <div class="card" style="margin-top:12px;">
+              <div class="card-hd">
+                <span class="card-title">五段式决策脉络</span>
+                <span class="card-sub" id="scenario-chip">—</span>
+              </div>
+              <div class="card-bd" id="narrative-preview"></div>
+            </div>
+          </div>
+
+          <!-- View 2: Elicit-style Spec Matrix -->
+          <div id="view-matrix" class="hidden">
+            <div class="card">
+              <div class="card-hd">
+                <span class="card-title">参数对比矩阵</span>
+                <span class="card-sub">点击信源编号可在右侧打开对应网页快照</span>
+              </div>
+              <div class="card-bd matrix-wrap" id="matrix-table-box"></div>
+            </div>
+          </div>
+
+          <!-- View 3: Five-Stage Summary & Calculation Ledger -->
+          <div id="view-narrative" class="hidden">
+            <div class="card">
+              <div class="card-hd">
+                <span class="card-title">五段式决策脉络</span>
+                <span class="card-sub" id="narrative-mode-hint">—</span>
+              </div>
+              <div class="card-bd" id="narrative-full"></div>
+            </div>
+
+            <div class="card" style="margin-top:12px;">
+              <div class="card-hd">
+                <span class="card-title">核算底稿与公式台账</span>
+                <span class="card-sub">Python 确定性计算链路</span>
+              </div>
+              <div class="card-bd" id="worksheets-full"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Standalone Right Column: Webpage Snapshot Reader -->
+      <section class="right-pane" aria-label="网页快照原文">
+        <div class="snapshot-bar">
+          <div class="snapshot-meta">
+            <div class="snapshot-title">
+              <span>网页快照原文</span>
+              <span class="badge mono" id="active-source-badge">未选择</span>
+            </div>
+            <div class="snapshot-domain" id="snapshot-domain-line">点击左侧结论中的信源标签即可定位并高亮引文</div>
+          </div>
+          <a id="snapshot-origin-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-sm hidden" style="text-decoration:none;">原网页 ↗</a>
+        </div>
+
+        <div class="quote-banner" id="quote-banner">
+          <strong style="flex-shrink:0;">定位引文：</strong>
+          <span id="quote-preview-text">请在左侧选择一条包含逐字引文的结论或参数来源。</span>
+        </div>
+
+        <div class="snapshot-frame-wrap">
+          <iframe id="snapshot-frame" sandbox="allow-same-origin" title="信源网页快照原文"></iframe>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Clean 2-Button Fixed Footer -->
+  <footer class="footer-bar">
+    <div class="footer-status" id="footer-audit-summary">正在统计审阅进度…</div>
+    <div class="footer-actions">
+      <button type="button" class="btn-outline" id="export-xlsx-btn">导出底稿</button>
+
+      <div style="position:relative;">
+        <button type="button" class="btn-primary" id="export-report-toggle">导出报告 ▾</button>
+        <div class="export-menu" id="export-menu">
+          <button type="button" class="menu-item" id="export-docx-btn">
+            <span>导出 Word 报告 (.docx)</span>
+            <span class="menu-item-sub">含执行摘要、参数矩阵、可视化图表与审阅尾注</span>
+          </button>
+          <button type="button" class="menu-item" id="export-pdf-btn">
+            <span>打印 / 另存为 PDF</span>
+            <span class="menu-item-sub">调用系统排版视图输出可读报告</span>
+          </button>
+          <button type="button" class="menu-item" id="export-audit-trail-btn">
+            <span>导出审阅记录 (audit_trail.json)</span>
+            <span class="menu-item-sub">用于 CLI 复核门禁与正式发布</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script id="specaudit-payload" type="application/json">__SPECAUDIT_PAYLOAD_JSON__</script>
+  <script>
+    (function () {
+      "use strict";
+      const data = JSON.parse(document.getElementById("specaudit-payload").textContent || "{}");
+      const claims = Array.isArray(data.claims) ? data.claims : [];
+      const recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
+      const worksheets = Array.isArray(data.worksheets) ? data.worksheets : [];
+      const specMatrix = Array.isArray(data.spec_matrix) ? data.spec_matrix : [];
+      const evidenceMeta = data.evidence_meta || {};
+      const snapshots = data.snapshots || {};
+      const wsById = {};
+      worksheets.forEach((ws) => {
+        if (ws && ws.worksheet_id) wsById[ws.worksheet_id] = ws;
+      });
+
+      const taxonomyTags = ["证据不足", "口径冲突", "原文不符"];
+      const reviewState = {
+        claims: {},
+        selectedClaimId: claims[0] ? claims[0].claim_id : null,
+        activeSourceId: null,
+        activeQuote: "",
+        filter: "all",
+        nav: "claims"
+      };
+
+      const existingReviews = {};
+      if (data.audit_trail && Array.isArray(data.audit_trail.claim_decisions)) {
+        data.audit_trail.claim_decisions.forEach((r) => {
+          existingReviews[r.claim_id] = r;
+        });
+      } else if (data.audit_trail && Array.isArray(data.audit_trail.claim_reviews)) {
+        data.audit_trail.claim_reviews.forEach((r) => {
+          existingReviews[r.claim_id] = r;
+        });
+      }
+
+      claims.forEach((c) => {
+        const prev = existingReviews[c.claim_id];
+        const ver = c.verification || {};
+        const fallbackDecision = ver.human_review || c.review_status || "pending";
+        const initialDecision = prev ? (prev.human_review || prev.decision || fallbackDecision) : fallbackDecision;
+        const initialComment = prev ? (prev.reviewer_comment || prev.comment || "") : (ver.reviewer_comment || "");
+        reviewState.claims[c.claim_id] = {
+          claim_id: c.claim_id,
+          claim_version: Number(c.claim_version || 1),
+          statement: c.statement,
+          decision: ["approved", "rejected", "revision_requested"].includes(initialDecision) ? initialDecision : "pending",
+          comment: initialComment,
+          taxonomy: prev && prev.taxonomy ? prev.taxonomy : ""
+        };
+      });
+
+      function escapeHtml(str) {
+        return String(str == null ? "" : str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function computePublishable() {
+        if (!claims.length) return false;
+        return claims.every((c) => {
+          const st = reviewState.claims[c.claim_id];
+          const ver = c.verification || {};
+          return st && st.decision === "approved" && (ver.source_exists && ver.quote_exact_match) && ver.semantic_support;
+        });
+      }
+
+      function buildCurrentAuditTrail() {
+        const claimDecisions = claims.map((c) => {
+          const st = reviewState.claims[c.claim_id] || {};
+          const comment = [st.taxonomy ? `[${st.taxonomy}]` : "", st.comment || ""].filter(Boolean).join(" ").trim();
+          return {
+            claim_id: c.claim_id,
+            claim_version: Number(c.claim_version || 1),
+            human_review: st.decision || "pending",
+            reviewer_comment: comment
+          };
+        });
+        return {
+          run_id: data.run_id || "",
+          plan_version: Number(data.plan_version || 1),
+          report_version: Number(data.report_version || 1),
+          report_content_sha256: data.report_content_sha256 || "",
+          export_mode: data.export_mode || "internal_review",
+          reviewer_name: "offline_reviewer",
+          reviewed_at: new Date().toISOString(),
+          claim_decisions: claimDecisions,
+          audit_note: "普通离线审阅记录用于过程追溯；如需身份认证或防抵赖数字签名，须另接入服务端认证与签名体系。"
+        };
+      }
+
+      function renderHeaderAndMeta() {
+        const brief = data.brief || {};
+        const titleParts = [brief.our_product, brief.scenario, brief.target_market].filter(Boolean);
+        document.getElementById("header-run-subtitle").textContent = titleParts.join(" · ") || (data.run_id || "");
+        document.getElementById("header-mode-badge").textContent = `${data.export_mode || "internal_review"} · v${data.report_version || 1}`;
+        document.getElementById("rail-run-id").textContent = `run_id: ${data.run_id || "—"}`;
+        document.getElementById("rail-versions").textContent = `Plan v${data.plan_version || 1} · Report v${data.report_version || 1}`;
+        document.getElementById("rail-sha").textContent = `sha256: ${(data.report_content_sha256 || "").slice(0, 14) || "—"}`;
+        document.getElementById("nav-claims-count").textContent = String(claims.length);
+        document.getElementById("nav-matrix-count").textContent = String(specMatrix.length);
+        document.getElementById("nav-ws-count").textContent = String(worksheets.length);
+
+        const pill = document.getElementById("header-status-pill");
+        const approvedCount = claims.filter((c) => reviewState.claims[c.claim_id]?.decision === "approved").length;
+        const rejectedCount = claims.filter((c) => reviewState.claims[c.claim_id]?.decision === "rejected").length;
+        const revCount = claims.filter((c) => reviewState.claims[c.claim_id]?.decision === "revision_requested").length;
+        const pendingCount = claims.length - approvedCount - rejectedCount - revCount;
+
+        document.getElementById("f-all").textContent = String(claims.length);
+        document.getElementById("f-pending").textContent = String(pendingCount);
+        document.getElementById("f-approved").textContent = String(approvedCount);
+        document.getElementById("f-issues").textContent = String(rejectedCount + revCount);
+
+        if (computePublishable()) {
+          pill.className = "status-pill approved";
+          pill.textContent = "已达标可发布";
+        } else if (rejectedCount > 0 || revCount > 0) {
+          pill.className = "status-pill rejected";
+          pill.textContent = "需退回或复核";
+        } else {
+          pill.className = "status-pill pending";
+          pill.textContent = `待审阅 (${approvedCount}/${claims.length})`;
+        }
+        document.getElementById("footer-audit-summary").textContent =
+          `已批准 ${approvedCount}/${claims.length} 条结论 · 参数矩阵 ${specMatrix.length} 机型 · 核算底稿 ${worksheets.length} 项`;
+      }
+
+      function getFilteredClaims() {
+        return claims.filter((c) => {
+          const dec = reviewState.claims[c.claim_id]?.decision || "pending";
+          if (reviewState.filter === "pending") return dec === "pending";
+          if (reviewState.filter === "approved") return dec === "approved";
+          if (reviewState.filter === "issues") return dec === "rejected" || dec === "revision_requested";
+          return true;
+        });
+      }
+
+      function highlightInSnapshot(quoteText) {
+        const frame = document.getElementById("snapshot-frame");
+        if (!frame) return;
+        const doc = frame.contentDocument;
+        if (!doc || !doc.body) return;
+        const win = doc.defaultView;
+        if (win && win.CSS && win.CSS.highlights) {
+          win.CSS.highlights.clear();
+        }
+        doc.querySelectorAll("mark[data-specaudit-hl]").forEach((el) => {
+          el.replaceWith(doc.createTextNode(el.textContent || ""));
+        });
+        const needle = (quoteText || "").trim();
+        if (!needle) return;
+
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        let node;
+        let targetRange = null;
+        while ((node = walker.nextNode())) {
+          const idx = (node.nodeValue || "").indexOf(needle);
+          if (idx >= 0) {
+            const range = doc.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + needle.length);
+            targetRange = range;
+            break;
+          }
+        }
+        if (!targetRange) {
+          const compactNeedle = needle.replace(/\s+/g, "");
+          const walker2 = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+          let node2;
+          while ((node2 = walker2.nextNode())) {
+            const val = node2.nodeValue || "";
+            if (compactNeedle && val.replace(/\s+/g, "").includes(compactNeedle)) {
+              const range = doc.createRange();
+              range.selectNodeContents(node2);
+              targetRange = range;
+              break;
+            }
+          }
+        }
+        if (!targetRange) return;
+
+        try {
+          if (win && win.CSS && win.CSS.highlights && typeof win.Highlight === "function") {
+            win.CSS.highlights.set("specaudit-evidence", new win.Highlight(targetRange));
+            const styleId = "specaudit-hl-style";
+            if (!doc.getElementById(styleId)) {
+              const st = doc.createElement("style");
+              st.id = styleId;
+              st.textContent = "::highlight(specaudit-evidence){background-color:#FEF08A;color:#14243A;} mark[data-specaudit-hl]{background:#FEF08A;color:#14243A;padding:1px 3px;border-radius:3px;}";
+              doc.head.appendChild(st);
+            }
+          } else {
+            const mark = doc.createElement("mark");
+            mark.setAttribute("data-specaudit-hl", "true");
+            mark.style.cssText = "background:#FEF08A;color:#14243A;padding:1px 3px;border-radius:3px;";
+            targetRange.surroundContents(mark);
+          }
+          const el = targetRange.startContainer.parentElement;
+          if (el && el.scrollIntoView) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        } catch (_err) {
+          // Cross-element range fallback
+        }
+      }
+
+      function openSourceSnapshot(sourceId, quoteText) {
+        if (!sourceId) return;
+        reviewState.activeSourceId = sourceId;
+        reviewState.activeQuote = quoteText || "";
+        const meta = evidenceMeta[sourceId] || {};
+        document.getElementById("active-source-badge").textContent = sourceId;
+        const domainParts = [
+          meta.domain || "离线快照",
+          meta.sku_name ? `对象: ${meta.sku_name}` : "",
+          meta.captured_at ? `采集: ${String(meta.captured_at).slice(0, 10)}` : ""
+        ].filter(Boolean);
+        document.getElementById("snapshot-domain-line").textContent = domainParts.join(" · ");
+
+        const link = document.getElementById("snapshot-origin-link");
+        if (meta.original_url && /^https?:\/\//i.test(meta.original_url)) {
+          link.href = meta.original_url;
+          link.classList.remove("hidden");
+        } else {
+          link.classList.add("hidden");
+        }
+
+        document.getElementById("quote-preview-text").textContent =
+          quoteText ? `“${quoteText}”` : "已加载对应信源快照（当前未指定逐字引文）。";
+
+        const frame = document.getElementById("snapshot-frame");
+        const html = snapshots[sourceId] || `<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#475569;"><p>未找到信源 ${escapeHtml(sourceId)} 的本地快照正文。</p></body></html>`;
+        frame.onload = function () {
+          highlightInSnapshot(quoteText);
+        };
+        frame.srcdoc = html;
+        renderClaims();
+      }
+
+      function refreshRecommendations() {
+        const box = document.getElementById("recommendations-box");
+        if (!recommendations.length) {
+          box.innerHTML = `<div class="card-sub">当前报告无行动建议。</div>`;
+          return;
+        }
+        const allValid = computePublishable();
+        box.innerHTML = recommendations.map((rec) => {
+          const deps = Array.isArray(rec.based_on_claim_ids) ? rec.based_on_claim_ids : [];
+          const blockedBy = deps.filter((cid) => reviewState.claims[cid]?.decision !== "approved");
+          const isBlocked = blockedBy.length > 0 || !allValid;
+          return `
+            <div class="rec-item ${isBlocked ? "blocked" : ""}">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                <strong class="mono" style="font-size:11px;color:var(--ink-2);">${escapeHtml(rec.rec_id || "rec")}</strong>
+                <span class="badge ${isBlocked ? "warn" : "ok"}">${isBlocked ? "已门禁降级（待前置批准）" : "可随报告发布"}</span>
+              </div>
+              <div style="font-size:13px;color:var(--ink);">${escapeHtml(rec.text || "")}</div>
+              <div class="card-sub" style="margin-top:4px;">
+                依赖结论：${deps.length ? deps.map(escapeHtml).join(", ") : "全局"}
+                ${blockedBy.length ? ` · 阻塞项：${blockedBy.map(escapeHtml).join(", ")}` : ""}
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      function renderClaims() {
+        const container = document.getElementById("claims-list");
+        const visible = getFilteredClaims();
+        if (!visible.length) {
+          container.innerHTML = `<div class="card"><div class="card-bd card-sub">当前筛选条件下暂无结论条目。</div></div>`;
+          refreshRecommendations();
+          renderHeaderAndMeta();
+          return;
+        }
+
+        container.innerHTML = visible.map((c) => {
+          const st = reviewState.claims[c.claim_id] || { decision: "pending", comment: "", taxonomy: "" };
+          const ver = c.verification || {};
+          const level = String(c.confidence_level || "L3").toUpperCase();
+          const levelCls = level === "L1" ? "l1" : level === "L2" ? "l2" : "l3";
+          const levelLabel = (level === "L1" || level === "L2") ? `${level} 已核实` : "L3 待审阅";
+          const exactOk = Boolean(ver.source_exists && ver.quote_exact_match);
+          const semOk = Boolean(ver.semantic_support);
+          const bindings = Array.isArray(c.source_bindings) ? c.source_bindings : [];
+          const ws = c.worksheet_id ? wsById[c.worksheet_id] : null;
+          const isSelected = reviewState.selectedClaimId === c.claim_id;
+          const needsIssueReason = st.decision === "revision_requested" || st.decision === "rejected";
+
+          return `
+            <article class="claim-card ${isSelected ? "selected" : ""}" data-claim-id="${escapeHtml(c.claim_id)}">
+              <div class="claim-top">
+                <span class="claim-id mono">${escapeHtml(c.claim_id)} · ${escapeHtml(c.claim_type || "fact")}</span>
+                <div class="badges">
+                  <span class="badge ${levelCls}">${escapeHtml(levelLabel)}</span>
+                  <span class="badge ${exactOk ? "ok" : "warn"}">${exactOk ? "引文一致" : "待核对引文"}</span>
+                  <span class="badge ${semOk ? "ok" : "warn"}">${semOk ? "语义支持" : "语义待复核"}</span>
+                </div>
+              </div>
+
+              <div class="claim-stmt">${escapeHtml(c.statement || "")}</div>
+
+              <div class="src-chips">
+                ${bindings.map((b) => {
+                  const sid = b.source_id || "";
+                  const domain = (evidenceMeta[sid] && evidenceMeta[sid].domain) ? ` · ${evidenceMeta[sid].domain}` : "";
+                  const isAct = reviewState.activeSourceId === sid;
+                  return `<button type="button" class="src-chip ${isAct ? "active" : ""}" data-src="${escapeHtml(sid)}" data-quote="${escapeHtml(b.exact_quote || "")}" title="${escapeHtml(b.exact_quote || "查看快照")}">
+                    <span class="mono">${escapeHtml(sid)}</span><span>${escapeHtml(domain)}</span>
+                  </button>`;
+                }).join("")}
+              </div>
+
+              ${ws ? `
+                <div class="ws-box" data-ws-box="${escapeHtml(ws.worksheet_id)}">
+                  <button type="button" class="ws-summary">
+                    <span>核算底稿 · ${escapeHtml(ws.metric_name || ws.worksheet_id)}：<span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></span>
+                    <span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(ws.formula || "")} ▾</span>
+                  </button>
+                  <div class="ws-detail">
+                    <div><strong>口径结论：</strong>${escapeHtml(ws.canonical_statement || "—")}</div>
+                    <div style="margin-top:4px;"><strong>输入样本：</strong><span class="mono tabular">${escapeHtml(JSON.stringify(ws.input_records || []))}</span></div>
+                    ${ws.script_source ? `<pre class="ws-pre mono">${escapeHtml(ws.script_source)}</pre>` : ""}
+                  </div>
+                </div>
+              ` : ""}
+
+              <div class="claim-checks">
+                <div class="action-btns">
+                  <button type="button" class="btn-sm btn-approve ${st.decision === "approved" ? "active" : ""}" data-act="approved">批准</button>
+                  <button type="button" class="btn-sm btn-revision ${st.decision === "revision_requested" ? "active" : ""}" data-act="revision_requested">退回修改</button>
+                  <button type="button" class="btn-sm btn-reject ${st.decision === "rejected" ? "active" : ""}" data-act="rejected">驳回</button>
+                </div>
+                <span class="card-sub">状态：<strong>${st.decision === "approved" ? "已批准" : st.decision === "revision_requested" ? "退回修改" : st.decision === "rejected" ? "已驳回" : "待审阅"}</strong></span>
+              </div>
+
+              ${needsIssueReason ? `
+                <div class="taxonomy-row">
+                  <span class="card-sub">问题归因：</span>
+                  ${taxonomyTags.map((tag) => `<button type="button" class="tax-chip ${st.taxonomy === tag ? "active" : ""}" data-tax="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join("")}
+                </div>
+              ` : ""}
+
+              <input type="text" class="comment-input" data-comment-id="${escapeHtml(c.claim_id)}" value="${escapeHtml(st.comment || "")}" placeholder="填写审阅批注或退回说明（将写入 audit_trail.json）">
+            </article>
+          `;
+        }).join("");
+
+        container.querySelectorAll(".claim-card").forEach((card) => {
+          const cid = card.getAttribute("data-claim-id");
+          card.addEventListener("click", (e) => {
+            if (e.target.closest("button, input")) return;
+            reviewState.selectedClaimId = cid;
+            const c = claims.find((item) => item.claim_id === cid);
+            if (c && c.source_bindings && c.source_bindings[0]) {
+              openSourceSnapshot(c.source_bindings[0].source_id, c.source_bindings[0].exact_quote || "");
+            } else {
+              renderClaims();
+            }
+          });
+
+          card.querySelectorAll(".src-chip").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              reviewState.selectedClaimId = cid;
+              openSourceSnapshot(btn.getAttribute("data-src"), btn.getAttribute("data-quote") || "");
+            });
+          });
+
+          card.querySelectorAll(".ws-summary").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              btn.closest(".ws-box").classList.toggle("open");
+            });
+          });
+
+          card.querySelectorAll("[data-act]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const act = btn.getAttribute("data-act");
+              reviewState.claims[cid].decision = act;
+              renderClaims();
+            });
+          });
+
+          card.querySelectorAll("[data-tax]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const tag = btn.getAttribute("data-tax");
+              reviewState.claims[cid].taxonomy = (reviewState.claims[cid].taxonomy === tag) ? "" : tag;
+              renderClaims();
+            });
+          });
+
+          const input = card.querySelector(".comment-input");
+          if (input) {
+            input.addEventListener("input", () => {
+              reviewState.claims[cid].comment = input.value;
+            });
+          }
+        });
+
+        refreshRecommendations();
+        renderHeaderAndMeta();
+      }
+
+      function renderMatrix() {
+        const box = document.getElementById("matrix-table-box");
+        if (!specMatrix.length) {
+          box.innerHTML = `<div class="card-sub">暂无规格矩阵数据。</div>`;
+          return;
+        }
+        box.innerHTML = `
+          <table class="matrix">
+            <thead>
+              <tr>
+                <th>机型</th>
+                <th>角色</th>
+                <th>起售价 (CNY)</th>
+                <th>内存 / 存储</th>
+                <th>屏幕 / LTPO</th>
+                <th>电池 / 快充</th>
+                <th>溯源信源</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${specMatrix.map((row) => `
+                <tr>
+                  <td><strong>${escapeHtml(row.sku_name || "—")}</strong></td>
+                  <td>${escapeHtml(row.role || "—")}</td>
+                  <td class="tabular">¥${escapeHtml(row.price_cny != null ? row.price_cny : "—")}</td>
+                  <td class="tabular">${escapeHtml(row.ram_gb || "—")}GB / ${escapeHtml(row.storage_gb || "—")}GB</td>
+                  <td class="tabular">${escapeHtml(row.display_refresh_hz || "—")}Hz · ${row.supports_ltpo ? "支持 LTPO" : "非 LTPO"}</td>
+                  <td class="tabular">${escapeHtml(row.battery_mah || "—")}mAh / ${escapeHtml(row.charging_w || "—")}W</td>
+                  <td>
+                    <button type="button" class="src-chip matrix-src" data-src="${escapeHtml(row.evidence_id || "")}">
+                      <span class="mono">${escapeHtml(row.evidence_id || "—")}</span>
+                    </button>
+                  </td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+        box.querySelectorAll(".matrix-src").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            openSourceSnapshot(btn.getAttribute("data-src"), "");
+          });
+        });
+      }
+
+      function renderNarrative() {
+        const brief = data.brief || {};
+        const sec = data.report_sections || {};
+        const bi = sec.business_impact || {};
+        const gaps = Array.isArray(data.analysis_gaps) ? data.analysis_gaps : [];
+        const items = [
+          { k: "1. 研究背景与核心决策", v: brief.core_decision || sec.executive_summary || "—" },
+          { k: "2. 业务场景聚焦", v: bi.scenario_focus || brief.scenario || "—" },
+          { k: "3. 选品范围", v: Array.isArray(sec.comparison_set) ? sec.comparison_set.join(" · ") : (brief.our_product || "—") },
+          { k: "4. 核心摘要", v: sec.executive_summary || "—" },
+          { k: "5. 待核查缺口与风险提示", v: gaps.length ? gaps.join("；") : "当前未发现显著数据缺口。" }
+        ];
+        const html = `<div class="narrative-grid">${items.map((it) => `
+          <div class="narrative-item">
+            <div class="narrative-k">${escapeHtml(it.k)}</div>
+            <div style="color:var(--ink-2);">${escapeHtml(it.v)}</div>
+          </div>
+        `).join("")}</div>`;
+        document.getElementById("scenario-chip").textContent = brief.scenario || "通用研究";
+        document.getElementById("narrative-mode-hint").textContent = `${data.export_mode || "internal_review"} · ${brief.target_market || "默认市场"}`;
+        document.getElementById("narrative-preview").innerHTML = html;
+        document.getElementById("narrative-full").innerHTML = html;
+
+        const wsBox = document.getElementById("worksheets-full");
+        if (!worksheets.length) {
+          wsBox.innerHTML = `<div class="card-sub">暂无核算底稿。</div>`;
+        } else {
+          wsBox.innerHTML = worksheets.map((ws) => `
+            <div class="narrative-item" style="margin-bottom:8px;">
+              <div class="narrative-k">${escapeHtml(ws.metric_name || ws.worksheet_id)} · <span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></div>
+              <div class="mono" style="font-size:11px;color:var(--muted);">公式：${escapeHtml(ws.formula || "—")}</div>
+              <div style="margin-top:4px;">${escapeHtml(ws.canonical_statement || "—")}</div>
+            </div>
+          `).join("");
+        }
+      }
+
+      function switchNav(navName) {
+        reviewState.nav = navName;
+        document.querySelectorAll(".rail-nav-btn").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-nav") === navName);
+        });
+        document.getElementById("view-claims").classList.toggle("hidden", navName !== "claims");
+        document.getElementById("view-matrix").classList.toggle("hidden", navName !== "matrix");
+        document.getElementById("view-narrative").classList.toggle("hidden", navName !== "narrative");
+      }
+
+      function downloadBase64File(b64, filename, mime) {
+        if (!b64) return false;
+        const raw = atob(b64);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+        const blob = new Blob([bytes], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        return true;
+      }
+
+      function downloadTextFile(text, filename, mime) {
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      // Wire Navigation & Toolbar
+      document.getElementById("rail-toggle-btn").addEventListener("click", () => {
+        document.body.classList.toggle("rail-collapsed");
+      });
+      document.querySelectorAll(".rail-nav-btn").forEach((btn) => {
+        btn.addEventListener("click", () => switchNav(btn.getAttribute("data-nav")));
+      });
+      document.querySelectorAll("#claim-filters .filter-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          reviewState.filter = btn.getAttribute("data-filter");
+          document.querySelectorAll("#claim-filters .filter-pill").forEach((p) => p.classList.toggle("active", p === btn));
+          renderClaims();
+        });
+      });
+
+      // Wire Export Footer (2-button layout + Report dropdown)
+      const menu = document.getElementById("export-menu");
+      document.getElementById("export-report-toggle").addEventListener("click", (e) => {
+        e.stopPropagation();
+        menu.classList.toggle("open");
+      });
+      document.addEventListener("click", () => menu.classList.remove("open"));
+
+      document.getElementById("export-xlsx-btn").addEventListener("click", () => {
+        const dl = data.office_downloads || {};
+        if (dl.xlsx_b64) {
+          downloadBase64File(
+            dl.xlsx_b64,
+            dl.xlsx_filename || `SpecAudit_worksheets_${data.run_id || "draft"}.xlsx`,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          );
+          return;
+        }
+        const rows = ["claim_id,statement,decision,sources"].concat(
+          claims.map((c) => {
+            const st = reviewState.claims[c.claim_id] || {};
+            const srcs = (c.source_bindings || []).map((b) => b.source_id).join("|");
+            return `"${(c.claim_id || "").replace(/"/g, '""')}","${(c.statement || "").replace(/"/g, '""')}","${st.decision || "pending"}","${srcs}"`;
+          })
+        );
+        downloadTextFile("\uFEFF" + rows.join("\n"), `SpecAudit_worksheets_${data.run_id || "draft"}.csv`, "text/csv;charset=utf-8");
+      });
+
+      document.getElementById("export-docx-btn").addEventListener("click", () => {
+        menu.classList.remove("open");
+        const dl = data.office_downloads || {};
+        if (dl.docx_b64) {
+          downloadBase64File(
+            dl.docx_b64,
+            dl.docx_filename || `SpecAudit_report_${data.run_id || "draft"}.docx`,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          );
+          return;
+        }
+        window.print();
+      });
+
+      document.getElementById("export-pdf-btn").addEventListener("click", () => {
+        menu.classList.remove("open");
+        window.print();
+      });
+
+      document.getElementById("export-audit-trail-btn").addEventListener("click", () => {
+        menu.classList.remove("open");
+        const payload = buildCurrentAuditTrail();
+        downloadTextFile(
+          JSON.stringify(payload, null, 2),
+          `audit_trail_${data.run_id || "run"}_v${data.report_version || 1}.json`,
+          "application/json;charset=utf-8"
+        );
+      });
+
+      // Keyboard Shortcuts (j/k navigate claims, [ toggle rail)
+      document.addEventListener("keydown", (e) => {
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+        if (e.key === "[") {
+          document.body.classList.toggle("rail-collapsed");
+        } else if (e.key === "j" || e.key === "k") {
+          const visible = getFilteredClaims();
+          if (!visible.length) return;
+          const idx = visible.findIndex((c) => c.claim_id === reviewState.selectedClaimId);
+          const nextIdx = e.key === "j" ? Math.min(visible.length - 1, idx + 1) : Math.max(0, idx - 1);
+          const nextClaim = visible[nextIdx];
+          if (nextClaim) {
+            reviewState.selectedClaimId = nextClaim.claim_id;
+            const firstSrc = nextClaim.source_bindings && nextClaim.source_bindings[0];
+            if (firstSrc) {
+              openSourceSnapshot(firstSrc.source_id, firstSrc.exact_quote || "");
+            } else {
+              renderClaims();
+            }
+          }
+        }
+      });
+
+      window.__specAudit = { buildCurrentAuditTrail, refreshRecommendations, openSourceSnapshot };
+
+      renderClaims();
+      renderMatrix();
+      renderNarrative();
+      if (claims[0] && claims[0].source_bindings && claims[0].source_bindings[0]) {
+        openSourceSnapshot(claims[0].source_bindings[0].source_id, claims[0].source_bindings[0].exact_quote || "");
+      } else if (Object.keys(snapshots).length) {
+        const firstId = Object.keys(snapshots)[0];
+        openSourceSnapshot(firstId, "");
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,1603 @@
+"""LangGraph primary workflow with SqliteSaver checkpoints, HITL interrupts, and Verifier gate."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
+from urllib.parse import urlparse
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+
+from core.auditor_subagent import IndependentAuditorSubagent
+from core.calculator import (
+    ComparableConditionError,
+    compute_sku_price_diff,
+    compute_spec_range_summary,
+    compute_voc_mention_rate,
+    compute_within_sample_support,
+)
+from core.collector import collect_and_parse_isolated, collect_target
+from core.db import RunDatabase
+from core.env import LocalIsolatedEnv, create_env_backend
+from core.extractor import (
+    DEFAULT_GAP_PHENOMENON_KEYWORDS,
+    DEFAULT_GAP_SCENARIO_KEYWORDS,
+    extract_specs_zero_tool,
+)
+from core.intent import (
+    apply_clarification_answers,
+    assign_scenario_candidate_skus,
+    build_rewritten_prompt,
+    build_scenario_sub_questions,
+    recognize_and_rewrite_intent,
+)
+from core.llm import StructuredLLMClient
+from core.rag import LocalHybridVocIndex
+from core.runner_subagent import SandboxRunnerSubagent, compute_error_fingerprint
+from core.schemas import (
+    ActionRecommendation,
+    AuditableClaim,
+    AuditTrailExport,
+    ClarificationQuestion,
+    ErrorTrace,
+    ResearchBrief,
+    ResearchPlan,
+)
+from core.search import AuthoritativeSourceSearcher
+from core.synthesizer import (
+    build_report_sections,
+    synthesize_with_llm,
+)
+from core.synthesizer import (
+    first_nonempty_line as _first_nonempty_line,
+)
+from core.synthesizer import (
+    synthesize_scenario_deterministic as _default_synthesizer,
+)
+from core.verifier import (
+    evaluate_recommendation_gate,
+    is_claim_exportable,
+    is_claim_publishable,
+    verify_claim_level1,
+)
+from workbench.exporter import export_workbench_html
+from workbench.office_exporter import export_report_docx, export_worksheets_xlsx
+
+
+class SpecAuditState(TypedDict, total=False):
+    """Typed LangGraph state; mutated only through deterministic Python validation."""
+
+    run_id: str
+    runs_root: str
+    raw_request: str
+    rewritten_prompt: str
+    intent_provider: str
+    synthesis_provider: str
+    executive_summary: Optional[str]
+    report_sections: Dict[str, Any]
+    brief: Dict[str, Any]
+    intent_status: str  # "need_clarify" | "ready"
+    plan: Dict[str, Any]
+    plan_version: int
+    plan_approved: bool
+    plan_rejection_reason: Optional[str]
+    plan_change_log: List[Dict[str, Any]]
+    source_targets: List[Dict[str, Any]]
+    comparable_conditions: Dict[str, str]
+    evidence_ids: List[str]
+    usable_evidence_ids: List[str]
+    report_status: str  # "complete" | "partial_evidence" | "no_usable_evidence" | "plan_rejected"
+    analysis_gaps: List[str]
+    gap_records: List[Dict[str, Any]]
+    worksheet_ids: List[str]
+    voc_min_denominator_for_rate: int
+    voc_platform: str
+    voc_window: str
+    voc_published_after: str
+    voc_published_before: str
+    voc_sample_scope: Dict[str, Any]
+    voc_counterexamples: List[Dict[str, str]]
+    allowed_source_types: List[str]
+    allowed_domains: List[str]
+    env_backend: str
+    host_probe_path: Optional[str]
+    isolation_meta: Dict[str, Any]
+    supplementation_counts: Dict[str, int]
+    max_supplementation_rounds: int
+    pending_clues: List[Dict[str, Any]]
+    discovered_clues: List[Dict[str, Any]]
+    scope_expansion_requests: List[Dict[str, Any]]
+    auditor_verdicts: List[Dict[str, Any]]
+    enable_l2_auditor: bool
+    claim_ids: List[str]
+    recommendation_ids: List[str]
+    failed_claim_ids: List[str]
+    max_claim_rewrites: int
+    report_version: int
+    report_content_sha256: str
+    draft_report_path: str
+    draft_workbench_path: str
+    draft_xlsx_path: str
+    draft_docx_path: str
+    published_report_path: str
+    published_workbench_path: str
+    published_xlsx_path: str
+    published_docx_path: str
+    audit_trail_path: str
+    publish_rejected_reason: Optional[str]
+
+
+def _resolve_env(
+    state: SpecAuditState,
+    env_factory: Optional[Callable[[SpecAuditState], LocalIsolatedEnv]] = None,
+) -> Tuple[LocalIsolatedEnv, RunDatabase]:
+    if env_factory is not None:
+        env = env_factory(state)
+    else:
+        env = create_env_backend(
+            run_id=state["run_id"],
+            runs_root=state.get("runs_root", "data/runs"),
+            env_backend=state.get("env_backend"),
+        )
+    return env, RunDatabase(env)
+
+
+def _evaluate_clue_scope(
+    clue: Dict[str, Any],
+    brief: ResearchBrief,
+    plan: ResearchPlan,
+    comparable: Dict[str, str],
+    state: SpecAuditState,
+) -> Tuple[bool, List[str]]:
+    """Deterministically verify whether a clue and all its supplemental_targets fit within
+    the approved ResearchPlan (sub-question, candidate SKUs, market/region, authorized sources)."""
+    violations: List[str] = []
+    if clue.get("scope") == "out_of_scope":
+        violations.append("线索显式标注为 out_of_scope。")
+    if clue.get("requires_extra_budget") or clue.get("requires_paid_source"):
+        violations.append("线索需要额外预算或付费数据源。")
+    if clue.get("target_market") and str(clue["target_market"]) != brief.target_market:
+        violations.append(
+            f"目标市场 {clue['target_market']!r} 与已批准市场 {brief.target_market!r} 不一致。"
+        )
+
+    sq_id = str(clue.get("sub_question_id") or "")
+    confirmed_sub_ids = {q["id"] for q in plan.sub_questions}
+    if not sq_id or sq_id not in confirmed_sub_ids:
+        violations.append(f"子问题 {sq_id!r} 不在已批准子问题集合 {sorted(confirmed_sub_ids)} 内。")
+
+    confirmed_skus = {s["sku_name"] for s in plan.candidate_skus}
+    expected_region = str(comparable.get("region", "CN")).upper()
+    allowed_types = set(
+        state.get("allowed_source_types")
+        or ("official_spec", "lab_test", "ecommerce_review", "community_post", "internal_doc")
+    )
+    configured_domains = state.get("allowed_domains")
+    if configured_domains is None:
+        allowed_domains = {
+            urlparse(str(target["original_url"])).hostname
+            for target in state.get("source_targets", [])
+        }
+    else:
+        allowed_domains = set(configured_domains)
+
+    for st in clue.get("supplemental_targets") or []:
+        ev_id = st.get("evidence_id", "<unknown>")
+        st_sku = str(st.get("sku_name") or "")
+        if st_sku not in confirmed_skus:
+            violations.append(
+                f"补充目标 {ev_id} 的机型 {st_sku!r} 不在已批准竞品清单 {sorted(confirmed_skus)} 内。"
+            )
+
+        prefix = st_sku.split("_", 1)[0].upper() if "_" in st_sku else ""
+        inferred_reg = prefix if (len(prefix) == 2 and prefix.isalpha()) else expected_region
+        st_region = str(st.get("region") or inferred_reg).upper()
+        if st_region != expected_region:
+            violations.append(
+                f"补充目标 {ev_id} 的地区 {st_region!r} 超出已批准地区 {expected_region!r}。"
+            )
+
+        st_type = str(st.get("source_type") or "")
+        if st_type not in allowed_types or st.get("authorized") is False or st.get("requires_payment"):
+            violations.append(f"补充目标 {ev_id} 的来源类型未获授权或需额外付费 ({st_type!r})。")
+
+        if st.get("sensitivity") not in ("public", "licensed", "internal_only"):
+            violations.append(f"补充目标 {ev_id} 缺少合法 sensitivity 权限标签。")
+
+        host = urlparse(str(st.get("original_url") or "")).hostname
+        if not host or host not in allowed_domains:
+            violations.append(f"补充目标 {ev_id} 的域名 {host!r} 不在授权白名单内。")
+
+    return len(violations) == 0, violations
+
+
+def _resolve_voc_sample_scope(
+    state: SpecAuditState, plan: ResearchPlan
+) -> Dict[str, Any]:
+    """Build a single unified VOC filter & label specification so denominator filtering and
+    worksheet labels can never drift apart."""
+    gap_q = next((q for q in plan.sub_questions if q["id"] == "sq_gap"), {})
+    raw_scope = dict(gap_q.get("voc_sample_scope") or state.get("voc_sample_scope") or {})
+
+    active_skus = [s["sku_name"] for s in plan.candidate_skus]
+    sku_names = list(raw_scope.get("sku_names") or active_skus)
+
+    raw_platforms = raw_scope.get("platforms")
+    if raw_platforms:
+        platforms: Optional[List[str]] = [str(p) for p in raw_platforms]
+    elif state.get("voc_platform"):
+        platforms = [str(state["voc_platform"])]
+    else:
+        platforms = None
+
+    pub_after = raw_scope.get("published_after") or state.get("voc_published_after")
+    pub_before = raw_scope.get("published_before") or state.get("voc_published_before")
+    sensitivities = tuple(raw_scope.get("allowed_sensitivities") or ("public", "licensed"))
+
+    platform_label = ",".join(platforms) if platforms else "all_platforms"
+    base_win = str(raw_scope.get("window_label") or state.get("voc_window") or "已采集样本窗")
+    if pub_after or pub_before:
+        date_span = f"{pub_after or '*'}..{pub_before or '*'}"
+        window_label = f"{date_span} ({base_win})" if date_span not in base_win else base_win
+    else:
+        window_label = "已采集样本窗（未限定日期）"
+
+    return {
+        "sku_names": sku_names,
+        "platforms": platforms,
+        "published_after": str(pub_after) if pub_after else None,
+        "published_before": str(pub_before) if pub_before else None,
+        "allowed_sensitivities": sensitivities,
+        "platform_label": platform_label,
+        "window_label": window_label,
+    }
+
+
+def build_export_brief(brief: ResearchBrief, export_mode: str) -> Dict[str, Any]:
+    """Project audience-appropriate brief fields; strip internal constraints & internal audience
+    when exporting external_demo bundles."""
+    if export_mode == "external_demo":
+        return {
+            "brief_id": brief.brief_id,
+            "our_product": brief.our_product,
+            "scenario": brief.scenario,
+            "target_market": brief.target_market,
+            "target_users": brief.target_users,
+            "core_decision": brief.core_decision,
+        }
+    return brief.model_dump()
+
+
+def build_export_gaps(gap_records: List[Dict[str, Any]], export_mode: str) -> List[str]:
+    """Render gap messages scoped to the export audience so internal_only SKU names or IDs
+    never appear in external_demo bundles."""
+    out: List[str] = []
+    for item in gap_records:
+        if export_mode == "external_demo":
+            pub_msg = item.get("public_message")
+            if pub_msg:
+                out.append(str(pub_msg))
+        else:
+            int_msg = item.get("internal_message")
+            if int_msg:
+                out.append(str(int_msg))
+    return out
+
+
+_VALID_SCENARIOS = {"feature_launch", "new_product_pitch", "post_launch_review"}
+
+
+def build_specaudit_graph(
+    *,
+    checkpointer: Any = None,
+    fetcher: Optional[Callable[[str], str]] = None,
+    env_factory: Optional[Callable[[SpecAuditState], LocalIsolatedEnv]] = None,
+    synthesizer_fn: Optional[
+        Callable[
+            [ResearchBrief, ResearchPlan, RunDatabase, LocalIsolatedEnv, List[str]],
+            Tuple[List[AuditableClaim], List[ActionRecommendation]],
+        ]
+    ] = None,
+    auditor_llm_callable: Optional[Callable[[str, Optional[List[Any]]], Dict[str, Any]]] = None,
+    use_sandbox_script_check: bool = True,
+    llm_client: Optional[StructuredLLMClient] = None,
+    searcher: Optional[AuthoritativeSourceSearcher] = None,
+    enable_html_workbench: bool = True,
+) -> Any:
+    """Compile the SpecAudit LangGraph workflow with single-exit confluence through ``verifier``."""
+
+    llm_impl = llm_client or StructuredLLMClient()
+    searcher_impl = searcher or AuthoritativeSourceSearcher(llm_client=llm_impl)
+
+    def _get_env_and_db(state: SpecAuditState) -> Tuple[LocalIsolatedEnv, RunDatabase]:
+        return _resolve_env(state, env_factory=env_factory)
+
+    def intent_planner_node(state: SpecAuditState) -> Dict[str, Any]:
+        brief_dict = dict(state.get("brief") or {})
+        targets = list(state.get("source_targets") or [])
+        raw_request = str(state.get("raw_request") or "").strip()
+        required = ("our_product", "scenario", "core_decision")
+        missing_required = [
+            k
+            for k in required
+            if not brief_dict.get(k) or (k == "scenario" and brief_dict.get(k) not in _VALID_SCENARIOS)
+        ]
+
+        hint_skus: List[str] = []
+        for t in targets:
+            if t.get("sensitivity") == "internal_only":
+                continue
+            sku = str(t.get("sku_name") or "").strip()
+            if sku and sku not in hint_skus:
+                hint_skus.append(sku)
+
+        rewritten_prompt = str(state.get("rewritten_prompt") or "").strip()
+        intent_provider = str(state.get("intent_provider") or "explicit_brief")
+        focus_metrics: List[str] = []
+
+        if raw_request or missing_required:
+            recognize_ctx = dict(brief_dict)
+            if targets:
+                recognize_ctx["_skip_sku_clarification"] = True
+            intent_res = recognize_and_rewrite_intent(
+                raw_request or brief_dict.get("core_decision") or "",
+                existing_brief=recognize_ctx,
+                candidate_skus_hint=hint_skus,
+                llm_client=llm_impl,
+            )
+            intent_provider = intent_res.provider_used
+            focus_metrics = list(intent_res.focus_metrics)
+
+            for _clarify_round in range(5):
+                still_missing: List[str] = []
+                if not (brief_dict.get("our_product") or intent_res.our_product):
+                    still_missing.append("our_product")
+                resolved_sc = brief_dict.get("scenario") or intent_res.scenario
+                if resolved_sc not in _VALID_SCENARIOS:
+                    still_missing.append("scenario")
+                if not (brief_dict.get("core_decision") or intent_res.core_decision):
+                    still_missing.append("core_decision")
+
+                if not (intent_res.needs_clarification or still_missing):
+                    break
+
+                questions_by_field = {q.field: q for q in intent_res.clarification_questions}
+                for mf in still_missing:
+                    if mf not in questions_by_field:
+                        if mf == "scenario":
+                            questions_by_field[mf] = ClarificationQuestion(
+                                field="scenario",
+                                question="请选择本次调研的核心业务场景",
+                                options=[
+                                    "feature_launch（特性上市评估）",
+                                    "new_product_pitch（新机立项策划）",
+                                    "post_launch_review（上市后复盘）",
+                                ],
+                                allow_custom=False,
+                            )
+                        elif mf == "our_product":
+                            questions_by_field[mf] = ClarificationQuestion(
+                                field="our_product",
+                                question="请指定我方核心锚点机型（our_product）",
+                                options=["Xiaomi 15", "OPPO Find X8", "vivo X200", "PhoneA"],
+                                allow_custom=True,
+                            )
+                        else:
+                            questions_by_field[mf] = ClarificationQuestion(
+                                field="core_decision",
+                                question="请补充本次需要形成的具体判断问题（core_decision）",
+                                options=[],
+                                allow_custom=True,
+                            )
+
+                clarify_fields = list(dict.fromkeys([*still_missing, *questions_by_field.keys()]))
+                clarification = interrupt(
+                    {
+                        "type": "intent_clarification",
+                        "missing_fields": clarify_fields,
+                        "reason": intent_res.clarification_reason,
+                        "message": intent_res.clarification_reason
+                        or f"请补充影响选品与核心判断的关键信息: {', '.join(clarify_fields)}",
+                        "questions": [questions_by_field[f].model_dump() for f in clarify_fields],
+                        "rewritten_prompt": intent_res.rewritten_prompt,
+                    }
+                )
+                if isinstance(clarification, dict):
+                    intent_res = apply_clarification_answers(intent_res, clarification)
+                    for k, v in clarification.items():
+                        if k == "candidate_skus" or v in (None, ""):
+                            continue
+                        if k == "scenario":
+                            matched_sc = next(
+                                (vs for vs in _VALID_SCENARIOS if vs in str(v)),
+                                None,
+                            )
+                            if matched_sc is not None:
+                                brief_dict["scenario"] = matched_sc
+                        else:
+                            brief_dict[k] = v
+
+            for field_name in ("our_product", "scenario", "core_decision", "target_market", "target_users", "audience"):
+                val = getattr(intent_res, field_name, None)
+                if val and not brief_dict.get(field_name):
+                    brief_dict[field_name] = val
+            if not brief_dict.get("constraints") and intent_res.constraints:
+                brief_dict["constraints"] = list(intent_res.constraints)
+            rewritten_prompt = intent_res.rewritten_prompt
+            for sku in intent_res.candidate_skus:
+                if sku and sku not in hint_skus:
+                    hint_skus.append(sku)
+
+        if (
+            not brief_dict.get("our_product")
+            or brief_dict.get("scenario") not in _VALID_SCENARIOS
+            or not brief_dict.get("core_decision")
+        ):
+            raise ValueError("Intent clarification incomplete: missing our_product, valid scenario, or core_decision.")
+
+        brief = ResearchBrief(
+            brief_id=brief_dict.get("brief_id", f"brief_{state['run_id']}"),
+            our_product=str(brief_dict["our_product"]),
+            scenario=brief_dict["scenario"],
+            target_market=brief_dict.get("target_market", "CN 3500-4500 元价位段"),
+            target_users=brief_dict.get("target_users", "主流换机用户"),
+            core_decision=str(brief_dict["core_decision"]),
+            audience=brief_dict.get("audience", "产品评审会（PM / MI）"),
+            constraints=brief_dict.get("constraints", []),
+        )
+
+        # Build scenario-differentiated candidate SKU roles & auto-discover authoritative sources if needed.
+        seen_skus: List[str] = []
+        targets_auto_discovered = False
+        if targets:
+            for t in targets:
+                sku = str(t["sku_name"])
+                if sku not in seen_skus and t.get("sensitivity") != "internal_only":
+                    seen_skus.append(sku)
+            candidate_skus = assign_scenario_candidate_skus(
+                brief.scenario, seen_skus, brief.our_product
+            )
+        else:
+            candidate_names = hint_skus or [brief.our_product]
+            for sku in candidate_names:
+                if sku not in seen_skus:
+                    seen_skus.append(sku)
+            candidate_skus = assign_scenario_candidate_skus(
+                brief.scenario, seen_skus, brief.our_product
+            )
+            if not rewritten_prompt:
+                rewritten_prompt = build_rewritten_prompt(
+                    raw_request=raw_request or brief.core_decision,
+                    our_product=brief.our_product,
+                    scenario=brief.scenario,
+                    core_decision=brief.core_decision,
+                    candidate_skus=seen_skus,
+                    target_market=brief.target_market,
+                    focus_metrics=focus_metrics,
+                )
+            hits = searcher_impl.search(seen_skus, rewritten_prompt=rewritten_prompt)
+            targets = searcher_impl.to_source_targets(hits)
+            targets_auto_discovered = True
+
+        if not rewritten_prompt:
+            rewritten_prompt = build_rewritten_prompt(
+                raw_request=raw_request or brief.core_decision,
+                our_product=brief.our_product,
+                scenario=brief.scenario,
+                core_decision=brief.core_decision,
+                candidate_skus=seen_skus,
+                target_market=brief.target_market,
+                focus_metrics=focus_metrics,
+            )
+
+        plan_version = int(state.get("plan_version") or 1)
+        plan = ResearchPlan(
+            plan_version=plan_version,
+            brief_id=brief.brief_id,
+            candidate_skus=candidate_skus,
+            sub_questions=build_scenario_sub_questions(brief.scenario, focus_metrics=focus_metrics),
+            approved=False,
+        )
+        out: Dict[str, Any] = {
+            "brief": brief.model_dump(),
+            "intent_status": "ready",
+            "rewritten_prompt": rewritten_prompt,
+            "intent_provider": intent_provider,
+            "plan": plan.model_dump(),
+            "plan_version": plan_version,
+            "plan_approved": False,
+            "plan_change_log": list(state.get("plan_change_log") or []),
+            "max_claim_rewrites": int(state.get("max_claim_rewrites") or 2),
+        }
+        if targets:
+            out["source_targets"] = targets
+        if targets_auto_discovered and not state.get("allowed_domains"):
+            out["allowed_domains"] = searcher_impl.registry.all_allowed_domains()
+        return out
+
+    def plan_approval_node(state: SpecAuditState) -> Dict[str, Any]:
+        plan = ResearchPlan.model_validate(state["plan"])
+        change_log = list(state.get("plan_change_log") or [])
+        targets = list(state.get("source_targets") or [])
+
+        decision = interrupt(
+            {
+                "type": "plan_approval",
+                "plan_version": plan.plan_version,
+                "plan": plan.model_dump(),
+                "rewritten_prompt": state.get("rewritten_prompt", ""),
+                "message": "请确认研究计划，或返回 modifications 修改竞品 SKU 与子问题维度。",
+            }
+        )
+
+        # Require explicit boolean approved=True to advance; reject False or invalid payloads.
+        if not isinstance(decision, dict) or decision.get("approved") is not True:
+            reason = (
+                decision.get("reason")
+                if isinstance(decision, dict) and decision.get("reason")
+                else (
+                    "负责人已拒绝当前研究计划，流程终止且不执行下游采集与报告生成。"
+                    if isinstance(decision, dict) and decision.get("approved") is False
+                    else "无效的计划审批输入（必须显式提交 approved=true 才能继续）。"
+                )
+            )
+            plan.approved = False
+            return {
+                "plan": plan.model_dump(),
+                "plan_version": plan.plan_version,
+                "plan_approved": False,
+                "plan_rejection_reason": str(reason),
+                "report_status": "plan_rejected",
+                "plan_change_log": change_log,
+                "source_targets": targets,
+            }
+
+        if decision.get("modifications"):
+            mods = decision["modifications"]
+            plan.plan_version += 1
+            if "candidate_skus" in mods:
+                plan.candidate_skus = mods["candidate_skus"]
+                allowed_skus = {s["sku_name"] for s in plan.candidate_skus}
+                targets = [
+                    t
+                    for t in targets
+                    if t["sku_name"] in allowed_skus or t.get("sensitivity") == "internal_only"
+                ]
+            if "sub_questions" in mods:
+                plan.sub_questions = mods["sub_questions"]
+            change_log.append(
+                {
+                    "plan_version": plan.plan_version,
+                    "reason": mods.get("reason", "负责人在中断点调整竞品或分析维度"),
+                    "modifications": mods,
+                }
+            )
+        elif decision.get("keep_sub_question_ids"):
+            kept_ids = set(decision["keep_sub_question_ids"])
+            filtered_sq = [q for q in plan.sub_questions if q["id"] in kept_ids]
+            if filtered_sq and len(filtered_sq) < len(plan.sub_questions):
+                plan.plan_version += 1
+                plan.sub_questions = filtered_sq
+                change_log.append(
+                    {
+                        "plan_version": plan.plan_version,
+                        "reason": "负责人在确认窗口筛选了分析子问题",
+                        "modifications": {"keep_sub_question_ids": sorted(kept_ids)},
+                    }
+                )
+
+        plan.approved = True
+        return {
+            "plan": plan.model_dump(),
+            "plan_version": plan.plan_version,
+            "plan_approved": True,
+            "plan_rejection_reason": None,
+            "plan_change_log": change_log,
+            "source_targets": targets,
+        }
+
+    def route_after_plan_approval(state: SpecAuditState) -> str:
+        """Only explicitly approved plans advance to collector; rejected/invalid plans terminate."""
+        return "collector" if state.get("plan_approved") is True else END
+
+    def collector_node(state: SpecAuditState) -> Dict[str, Any]:
+        env, db = _get_env_and_db(state)
+        plan_version = int(state["plan_version"])
+
+        # Idempotent execution check: skip re-ingesting if this (node, plan_version) already succeeded.
+        prior = db.get_node_execution("collector", plan_version)
+        if prior is not None:
+            return {
+                "evidence_ids": prior["evidence_ids"],
+                "usable_evidence_ids": prior.get("usable_evidence_ids", prior["evidence_ids"]),
+                "report_status": prior.get("report_status", "complete"),
+                "gap_records": prior.get("gap_records", []),
+                "analysis_gaps": prior.get("analysis_gaps", []),
+                "isolation_meta": prior.get("isolation_meta", {"backend_kind": env.backend_kind}),
+            }
+
+        default_comparable = state.get(
+            "comparable_conditions",
+            {"region": "CN", "channel": "official_store", "price_type": "launch", "date": "2026-11-01"},
+        )
+        evidence_ids: List[str] = []
+        usable_evidence_ids: List[str] = []
+        gap_records: List[Dict[str, Any]] = list(state.get("gap_records") or [])
+        isolation_meta: Dict[str, Any] = {"backend_kind": env.backend_kind}
+        targets = list(state.get("source_targets", []))
+
+        if env.backend_kind in ("sandbox", "container") and targets:
+            # Execute HTML sanitization, snapshot writing, and spec parsing inside the isolated
+            # container / PEP-578 sandbox runtime completely detached from host repo directories.
+            batch_results, iso_meta = collect_and_parse_isolated(
+                env,
+                db,
+                targets,
+                fetcher=fetcher,
+                host_probe_path=state.get("host_probe_path"),
+            )
+            isolation_meta = iso_meta
+            for rec, parsed_specs, orig_target in batch_results:
+                evidence_ids.append(rec.evidence_id)
+                first_line = _first_nonempty_line(env, rec)
+                if rec.capture_status == "failed" or first_line is None:
+                    is_public = rec.sensitivity in ("public", "licensed")
+                    gap_records.append(
+                        {
+                            "code": "source_capture_failed",
+                            "sensitivity": rec.sensitivity,
+                            "internal_message": (
+                                f"来源 {rec.evidence_id} ({rec.sku_name}) 采集失败或正文为空，已跳过该来源。"
+                            ),
+                            "public_message": (
+                                f"公开来源 {rec.evidence_id} ({rec.sku_name}) 采集失败或正文为空，已跳过该来源。"
+                                if is_public
+                                else None
+                            ),
+                        }
+                    )
+                    continue
+
+                usable_evidence_ids.append(rec.evidence_id)
+                if rec.source_type == "official_spec" and parsed_specs:
+                    record_comparable = {
+                        "region": rec.region,
+                        "channel": rec.channel,
+                        "price_type": rec.price_type or "",
+                        "date": str(
+                            orig_target.get("date")
+                            or orig_target.get("price_date")
+                            or default_comparable.get("date", "")
+                        ),
+                    }
+                    for field_name, unit in (
+                        ("price_cny", "CNY"),
+                        ("ram_gb", "GB"),
+                        ("storage_gb", "GB"),
+                        ("battery_mah", "mAh"),
+                        ("charging_w", "W"),
+                        ("display_refresh_hz", "Hz"),
+                        ("supports_ltpo", "bool"),
+                    ):
+                        val = parsed_specs.get(field_name)
+                        if val is not None:
+                            db.save_spec(
+                                rec.sku_name,
+                                field_name,
+                                val,
+                                unit,
+                                rec.evidence_id,
+                                record_comparable,
+                            )
+        else:
+            for target in targets:
+                rec, _ = collect_target(env, db, target, fetcher=fetcher)
+                evidence_ids.append(rec.evidence_id)
+
+                first_line = _first_nonempty_line(env, rec)
+                if rec.capture_status == "failed" or first_line is None:
+                    if rec.capture_status != "failed":
+                        rec.capture_status = "failed"
+                        db.save_evidence(rec)
+                    is_public = rec.sensitivity in ("public", "licensed")
+                    gap_records.append(
+                        {
+                            "code": "source_capture_failed",
+                            "sensitivity": rec.sensitivity,
+                            "internal_message": (
+                                f"来源 {rec.evidence_id} ({rec.sku_name}) 采集失败或正文为空，已跳过该来源。"
+                            ),
+                            "public_message": (
+                                f"公开来源 {rec.evidence_id} ({rec.sku_name}) 采集失败或正文为空，已跳过该来源。"
+                                if is_public
+                                else None
+                            ),
+                        }
+                    )
+                    continue
+
+                usable_evidence_ids.append(rec.evidence_id)
+
+                if rec.source_type == "official_spec":
+                    plain_text = env.read_text(rec.plain_text_path)
+                    bundle = extract_specs_zero_tool(rec.evidence_id, rec.sku_name, plain_text)
+                    record_comparable = {
+                        "region": rec.region,
+                        "channel": rec.channel,
+                        "price_type": rec.price_type or "",
+                        "date": str(
+                            target.get("date")
+                            or target.get("price_date")
+                            or default_comparable.get("date", "")
+                        ),
+                    }
+                    for field_name, unit in (
+                        ("price_cny", "CNY"),
+                        ("ram_gb", "GB"),
+                        ("storage_gb", "GB"),
+                        ("battery_mah", "mAh"),
+                        ("charging_w", "W"),
+                        ("display_refresh_hz", "Hz"),
+                        ("supports_ltpo", "bool"),
+                    ):
+                        val = getattr(bundle, field_name)
+                        if val is not None:
+                            db.save_spec(
+                                rec.sku_name,
+                                field_name,
+                                val,
+                                unit,
+                                rec.evidence_id,
+                                record_comparable,
+                            )
+
+        if not usable_evidence_ids:
+            report_status = "no_usable_evidence"
+            gap_records.append(
+                {
+                    "code": "no_usable_evidence",
+                    "sensitivity": "public",
+                    "internal_message": "所有目标来源均采集失败或正文为空，当前无可用证据生成分析结论。",
+                    "public_message": "当前无可公开展示的有效采集证据，无法生成分析结论。",
+                }
+            )
+        elif len(usable_evidence_ids) < len(evidence_ids):
+            report_status = "partial_evidence"
+        else:
+            report_status = "complete"
+
+        gaps = build_export_gaps(gap_records, "internal_review")
+        payload = {
+            "evidence_ids": evidence_ids,
+            "usable_evidence_ids": usable_evidence_ids,
+            "report_status": report_status,
+            "gap_records": gap_records,
+            "analysis_gaps": gaps,
+            "isolation_meta": isolation_meta,
+        }
+        db.record_node_execution("collector", plan_version, payload)
+        return payload
+
+    def analyst_node(state: SpecAuditState) -> Dict[str, Any]:
+        env, db = _get_env_and_db(state)
+        brief = ResearchBrief.model_validate(state["brief"])
+        plan = ResearchPlan.model_validate(state["plan"])
+        plan_version = int(state["plan_version"])
+
+        prior = db.get_node_execution("analyst", plan_version)
+        if prior is not None:
+            return {
+                "worksheet_ids": prior["worksheet_ids"],
+                "gap_records": prior.get("gap_records", list(state.get("gap_records") or [])),
+                "analysis_gaps": prior.get("analysis_gaps", list(state.get("analysis_gaps") or [])),
+                "supplementation_counts": prior.get(
+                    "supplementation_counts", dict(state.get("supplementation_counts") or {})
+                ),
+                "discovered_clues": prior.get(
+                    "discovered_clues", list(state.get("discovered_clues") or [])
+                ),
+                "scope_expansion_requests": prior.get(
+                    "scope_expansion_requests", list(state.get("scope_expansion_requests") or [])
+                ),
+                "plan_change_log": prior.get(
+                    "plan_change_log", list(state.get("plan_change_log") or [])
+                ),
+            }
+
+        comparable = state.get(
+            "comparable_conditions",
+            {"region": "CN", "channel": "official_store", "price_type": "launch", "date": "2026-11-01"},
+        )
+        active_skus = [s["sku_name"] for s in plan.candidate_skus]
+        sub_ids = {q["id"] for q in plan.sub_questions}
+        worksheet_ids: List[str] = []
+        gap_records: List[Dict[str, Any]] = list(state.get("gap_records") or [])
+        plan_change_log: List[Dict[str, Any]] = list(state.get("plan_change_log") or [])
+        supp_counts: Dict[str, int] = dict(state.get("supplementation_counts") or {})
+        raw_max_supp = state.get("max_supplementation_rounds")
+        max_supp_rounds = 1 if raw_max_supp is None else int(raw_max_supp)
+        discovered_clues: List[Dict[str, Any]] = list(state.get("discovered_clues") or [])
+        scope_requests: List[Dict[str, Any]] = list(state.get("scope_expansion_requests") or [])
+
+        # Build / refresh isolated VOC hybrid index.
+        voc_index = LocalHybridVocIndex(env)
+        voc_index.index_evidence_records(db)
+
+        # Bounded clue & local supplementation handling (strictly verified against approved plan).
+        for clue in state.get("pending_clues") or []:
+            sq_id = str(clue.get("sub_question_id") or "sq_gap")
+            clue_id = str(clue.get("clue_id") or f"clue_{len(discovered_clues) + len(scope_requests) + 1}")
+            desc = str(clue.get("description") or "")
+
+            fits_approved_scope, violation_reasons = _evaluate_clue_scope(
+                clue, brief, plan, comparable, state
+            )
+            if not fits_approved_scope:
+                # Never collect out-of-scope targets; escalate for human decision and log reason.
+                proposed_skus = [
+                    str(st.get("sku_name", "")) for st in (clue.get("supplemental_targets") or [])
+                ]
+                scope_requests.append(
+                    {
+                        "clue_id": clue_id,
+                        "sub_question_id": sq_id,
+                        "description": desc,
+                        "proposed_skus": proposed_skus,
+                        "scope_violation_reasons": violation_reasons,
+                        "incremental_value": clue.get("incremental_value", ""),
+                        "cost_note": clue.get("cost_note", "超出已批准范围，需负责人审批后方可执行"),
+                        "unexpanded_boundary": "未获批扩展前，本次报告结论严格限定于已确认样本范围内。",
+                        "status": "pending_approval",
+                    }
+                )
+                plan_change_log.append(
+                    {
+                        "plan_version": plan_version,
+                        "change_type": "scope_expansion_requested",
+                        "sub_question_id": sq_id,
+                        "reason": f"超范围线索拦截并提请变更（{clue_id}）：{'；'.join(violation_reasons)}",
+                    }
+                )
+                continue
+
+            # Verified in-scope clue: allow up to max_supplementation_rounds per sub-question.
+            used = supp_counts.get(sq_id, 0)
+            if used >= max_supp_rounds:
+                msg = (
+                    f"子问题 {sq_id} 局部补证额度已达上限（{max_supp_rounds} 轮），"
+                    f"停止追加补证并保留现有边界（线索：{desc}）。"
+                )
+                gap_records.append(
+                    {
+                        "code": "supplementation_budget_exhausted",
+                        "sensitivity": "public",
+                        "internal_message": msg,
+                        "public_message": msg,
+                    }
+                )
+                continue
+
+            supp_counts[sq_id] = used + 1
+            added_ids: List[str] = []
+            supp_targets = list(clue.get("supplemental_targets") or [])
+            if supp_targets:
+                if env.backend_kind in ("sandbox", "container"):
+                    supp_res, _ = collect_and_parse_isolated(
+                        env,
+                        db,
+                        supp_targets,
+                        fetcher=fetcher,
+                        host_probe_path=state.get("host_probe_path"),
+                    )
+                    for rec, _, _ in supp_res:
+                        if _first_nonempty_line(env, rec) is not None:
+                            added_ids.append(rec.evidence_id)
+                else:
+                    for st in supp_targets:
+                        rec, _ = collect_target(env, db, st, fetcher=fetcher)
+                        if _first_nonempty_line(env, rec) is not None:
+                            added_ids.append(rec.evidence_id)
+            if added_ids:
+                voc_index.index_evidence_records(db)
+
+            discovered_clues.append(
+                {
+                    "clue_id": clue_id,
+                    "sub_question_id": sq_id,
+                    "scope": "in_scope",
+                    "description": desc,
+                    "added_evidence_ids": added_ids,
+                }
+            )
+            plan_change_log.append(
+                {
+                    "plan_version": plan_version,
+                    "change_type": "bounded_supplementation",
+                    "sub_question_id": sq_id,
+                    "round": supp_counts[sq_id],
+                    "reason": f"范围内线索触发局部补证（{clue_id}）：{desc}",
+                    "added_evidence_ids": added_ids,
+                }
+            )
+
+        # 1. Price diff between first two SKUs that have price_cny (guarding comparable conditions).
+        priced_skus: List[Dict[str, Any]] = []
+        for sku in active_skus:
+            specs = db.get_specs(sku)
+            if "price_cny" in specs:
+                priced_skus.append(
+                    {
+                        "sku_name": sku,
+                        "price_cny": specs["price_cny"]["value"],
+                        "ram_gb": specs.get("ram_gb", {}).get("value"),
+                        "storage_gb": specs.get("storage_gb", {}).get("value"),
+                        "evidence_id": specs["price_cny"]["evidence_id"],
+                        "comparable_conditions": specs["price_cny"]["comparable_conditions"],
+                    }
+                )
+
+        if "sq_price" in sub_ids and len(priced_skus) >= 2:
+            try:
+                ws_price = compute_sku_price_diff("ws_price_diff", priced_skus[0], priced_skus[1])
+            except ComparableConditionError as exc:
+                ev0 = db.get_evidence(str(priced_skus[0]["evidence_id"]))
+                ev1 = db.get_evidence(str(priced_skus[1]["evidence_id"]))
+                both_public = (
+                    ev0 is not None
+                    and ev1 is not None
+                    and ev0.sensitivity in ("public", "licensed")
+                    and ev1.sensitivity in ("public", "licensed")
+                )
+                int_msg = (
+                    f"跳过同口径价差计算（{priced_skus[0]['sku_name']} vs {priced_skus[1]['sku_name']}）：{exc}"
+                )
+                gap_records.append(
+                    {
+                        "code": "price_diff_condition_mismatch",
+                        "sensitivity": "public" if both_public else "internal_only",
+                        "internal_message": int_msg,
+                        "public_message": (
+                            int_msg
+                            if both_public
+                            else "因部分对照样本价格渠道或口径不一致，已跳过同口径价差计算。"
+                        ),
+                    }
+                )
+            else:
+                if use_sandbox_script_check:
+                    runner = SandboxRunnerSubagent(env)
+                    p0 = priced_skus[0]["price_cny"]
+                    p1 = priced_skus[1]["price_cny"]
+                    res = runner.run_task(
+                        f"verify_price_v{plan_version}",
+                        lambda _a, _t, _m: (
+                            f"import json\n"
+                            f"diff = {p1} - {p0}\n"
+                            f"assert diff == {ws_price.result}\n"
+                            f"print(json.dumps({{'diff': diff}}))\n"
+                        ),
+                    )
+                    if res.succeeded:
+                        ws_price.script_source = res.final_script
+                        ws_price.script_exit_code = res.exit_code
+                db.save_worksheet(ws_price)
+                worksheet_ids.append(ws_price.worksheet_id)
+
+        # 2. Within-sample LTPO support across confirmed SKUs (only if usable evidence exists).
+        if "sq_coverage" in sub_ids and active_skus and state.get("usable_evidence_ids"):
+            ltpo_records: List[Dict[str, Any]] = []
+            for sku in active_skus:
+                specs = db.get_specs(sku)
+                if "supports_ltpo" in specs:
+                    ltpo_records.append(
+                        {
+                            "sku_name": sku,
+                            "value": specs["supports_ltpo"]["value"],
+                            "evidence_id": specs["supports_ltpo"]["evidence_id"],
+                        }
+                    )
+                else:
+                    ltpo_records.append({"sku_name": sku, "value": None, "evidence_id": None})
+            ws_ltpo = compute_within_sample_support(
+                "ws_ltpo_support", "120hz_ltpo", ltpo_records, comparable
+            )
+            db.save_worksheet(ws_ltpo)
+            worksheet_ids.append(ws_ltpo.worksheet_id)
+
+        # 2b. Battery gradient span for new_product_pitch & post_launch_review scenarios.
+        if "sq_battery_gradient" in sub_ids and active_skus and state.get("usable_evidence_ids"):
+            bat_records: List[Dict[str, Any]] = []
+            for sku in active_skus:
+                specs = db.get_specs(sku)
+                if "battery_mah" in specs:
+                    bat_records.append(
+                        {
+                            "sku_name": sku,
+                            "value": specs["battery_mah"]["value"],
+                            "evidence_id": specs["battery_mah"]["evidence_id"],
+                        }
+                    )
+                else:
+                    bat_records.append({"sku_name": sku, "value": None, "evidence_id": None})
+            if sum(1 for r in bat_records if r.get("value") is not None) >= 2:
+                ws_bat = compute_spec_range_summary(
+                    "ws_battery_gradient", "battery_mah", "mAh", bat_records, comparable
+                )
+                db.save_worksheet(ws_bat)
+                worksheet_ids.append(ws_bat.worksheet_id)
+
+        # 3. VOC denominator & mention-rate worksheet (unified scope drives BOTH filter and labels).
+        if "sq_gap" in sub_ids and voc_index.chunks:
+            gap_q = next((q for q in plan.sub_questions if q["id"] == "sq_gap"), {})
+            scen_kw = gap_q.get("scenario_keywords") or DEFAULT_GAP_SCENARIO_KEYWORDS
+            phen_kw = gap_q.get("phenomenon_keywords") or DEFAULT_GAP_PHENOMENON_KEYWORDS
+            min_denom = int(state.get("voc_min_denominator_for_rate") or 5)
+            voc_scope = _resolve_voc_sample_scope(state, plan)
+            stats = voc_index.compute_denominator_stats(
+                scenario_terms=scen_kw,
+                phenomenon_terms=phen_kw,
+                sku_names=voc_scope["sku_names"],
+                platforms=voc_scope["platforms"],
+                published_after=voc_scope["published_after"],
+                published_before=voc_scope["published_before"],
+                allowed_sensitivities=voc_scope["allowed_sensitivities"],
+                platform_label=voc_scope["platform_label"],
+                window_label=voc_scope["window_label"],
+            )
+            if stats.deduped_valid_total >= min_denom and stats.matched_count > 0:
+                ws_voc = compute_voc_mention_rate(
+                    worksheet_id="ws_voc_rate",
+                    topic="高刷重负载发热掉帧",
+                    matched_count=stats.matched_count,
+                    deduped_valid_total=stats.deduped_valid_total,
+                    platform=stats.platform,
+                    window=stats.window,
+                    dedup_rule=stats.dedup_rule,
+                    evidence_ids=stats.matched_evidence_ids,
+                )
+                ws_voc.comparable_conditions.update(
+                    {
+                        "sku_scope": ",".join(voc_scope["sku_names"]),
+                        "published_after": voc_scope["published_after"] or "",
+                        "published_before": voc_scope["published_before"] or "",
+                    }
+                )
+                db.save_worksheet(ws_voc)
+                worksheet_ids.append(ws_voc.worksheet_id)
+
+        # Intermediate Python contract gate: verify all saved worksheets have canonical_statement.
+        for wid in worksheet_ids:
+            ws = db.get_worksheet(wid)
+            if ws is None or not ws.canonical_statement:
+                raise ValueError(f"Analyst contract gate failed for worksheet {wid}")
+
+        gaps = build_export_gaps(gap_records, "internal_review")
+        payload = {
+            "worksheet_ids": worksheet_ids,
+            "gap_records": gap_records,
+            "analysis_gaps": gaps,
+            "supplementation_counts": supp_counts,
+            "discovered_clues": discovered_clues,
+            "scope_expansion_requests": scope_requests,
+            "plan_change_log": plan_change_log,
+        }
+        db.record_node_execution("analyst", plan_version, payload)
+        return payload
+
+    def synthesizer_node(state: SpecAuditState) -> Dict[str, Any]:
+        env, db = _get_env_and_db(state)
+        brief = ResearchBrief.model_validate(state["brief"])
+        plan = ResearchPlan.model_validate(state["plan"])
+        failed_ids = set(state.get("failed_claim_ids") or [])
+        prior_claims = {c.claim_id: c for c in db.list_claims()}
+
+        if synthesizer_fn is None:
+            claims, recs, synthesis_provider, exec_summary = synthesize_with_llm(
+                brief,
+                plan,
+                db,
+                env,
+                list(failed_ids),
+                llm_client=llm_impl,
+                rewritten_prompt=str(state.get("rewritten_prompt") or ""),
+            )
+            if not claims and not failed_ids:
+                claims, recs = _default_synthesizer(brief, plan, db, env, list(failed_ids))
+        else:
+            claims, recs = synthesizer_fn(brief, plan, db, env, list(failed_ids))
+            synthesis_provider = "custom_synthesizer"
+            exec_summary = state.get("executive_summary")
+        for c in claims:
+            if c.claim_id in failed_ids and c.claim_id in prior_claims:
+                # Deterministically enforce rewrite_count and claim_version increment in Python
+                # so a faulty synthesizer can never defeat the rewrite cap and cause an infinite loop.
+                prev = prior_claims[c.claim_id]
+                c.rewrite_count = max(c.rewrite_count, prev.rewrite_count + 1)
+                c.claim_version = max(c.claim_version, prev.claim_version + 1)
+                if not c.error_memory and prev.error_memory:
+                    c.error_memory = list(prev.error_memory)
+            db.save_claim(c)
+        for r in recs:
+            db.save_recommendation(r)
+
+        gap_records: List[Dict[str, Any]] = list(state.get("gap_records") or [])
+        confirmed_sub_ids = {q["id"] for q in plan.sub_questions}
+        has_gap_claim = any(c.sub_question_id == "sq_gap" for c in claims)
+        already_logged_voc_gap = any(
+            g.get("code") == "voc_gap_no_relevant_sample" for g in gap_records
+        )
+        if (
+            "sq_gap" in confirmed_sub_ids
+            and not has_gap_claim
+            and not already_logged_voc_gap
+            and state.get("usable_evidence_ids")
+        ):
+            msg = (
+                "已采集评论样本中未检出同时涉及目标使用场景与体验异常（如高刷/重负载发热掉帧）"
+                "的有效反馈，已跳过口碑落差结论并记录样本缺口。"
+            )
+            gap_records.append(
+                {
+                    "code": "voc_gap_no_relevant_sample",
+                    "sensitivity": "public",
+                    "internal_message": msg,
+                    "public_message": msg,
+                }
+            )
+
+        return {
+            "claim_ids": [c.claim_id for c in claims],
+            "recommendation_ids": [r.rec_id for r in recs],
+            "gap_records": gap_records,
+            "analysis_gaps": build_export_gaps(gap_records, "internal_review"),
+            "synthesis_provider": synthesis_provider,
+            "executive_summary": exec_summary,
+        }
+
+    def verifier_node(state: SpecAuditState) -> Dict[str, Any]:
+        """Single-channel confluence gate: Stage 1 Python hard checks -> Stage 2 L2 Auditor."""
+        env, db = _get_env_and_db(state)
+        plan = ResearchPlan.model_validate(state["plan"])
+        comparable = state.get(
+            "comparable_conditions",
+            {"region": "CN", "channel": "official_store", "price_type": "launch", "date": "2026-11-01"},
+        )
+        enable_l2 = state.get("enable_l2_auditor", True)
+        auditor = (
+            IndependentAuditorSubagent(env, db, llm_audit_callable=auditor_llm_callable)
+            if enable_l2
+            else None
+        )
+        voc_index = LocalHybridVocIndex(env) if enable_l2 else None
+
+        failed_ids: List[str] = []
+        verdicts_out: List[Dict[str, Any]] = []
+
+        for claim in db.list_claims():
+            # Stage 1: Deterministic Python checks (L2 Auditor is NEVER invoked if L1 fails).
+            checked = verify_claim_level1(claim, db, env)
+            v = checked.verification
+            l1_passed = v.source_exists and v.quote_exact_match and v.numeric_consistent != "fail"
+            if not l1_passed:
+                err_text = "; ".join(v.level1_errors) or "Level 1 check failed"
+                checked.error_memory.append(
+                    ErrorTrace(
+                        attempt=checked.rewrite_count + 1,
+                        failed_code_or_args=checked.claim_text,
+                        exit_code=1,
+                        truncated_stderr=err_text,
+                        error_fingerprint=compute_error_fingerprint(err_text, 1),
+                    )
+                )
+                failed_ids.append(checked.claim_id)
+                db.save_claim(checked)
+                continue
+
+            # Stage 2: Context-isolated Level 2 Auditor Sub-agent.
+            if auditor is not None:
+                ce_hits = []
+                if checked.sub_question_id == "sq_gap" and voc_index is not None and voc_index.chunks:
+                    gap_q = next((q for q in plan.sub_questions if q["id"] == "sq_gap"), {})
+                    scen_kw = gap_q.get("scenario_keywords") or DEFAULT_GAP_SCENARIO_KEYWORDS
+                    ce_hits = voc_index.search_counterexamples(
+                        scenario_terms=scen_kw,
+                        allowed_sensitivities=("public", "licensed"),
+                        top_k=2,
+                    )
+
+                verdict = auditor.audit_claim(
+                    checked,
+                    sample_size=len(plan.candidate_skus),
+                    comparable_conditions=comparable,
+                    counterexample_hits=ce_hits,
+                )
+                verdicts_out.append(verdict.model_dump())
+                checked.verification.semantic_support = verdict.semantic_support
+                checked.verification.comparison_consistent = verdict.comparison_consistent
+                checked.verification.counterexample_checked = verdict.counterexample_checked
+                checked.verification.verifier_notes = verdict.audit_notes
+
+                if verdict.semantic_support == "unsupported" or verdict.script_audit_passed is False:
+                    err_text = (
+                        f"[L2 Auditor] {verdict.audit_notes}"
+                        + (f" | Fix: {verdict.required_fix}" if verdict.required_fix else "")
+                    )
+                    checked.error_memory.append(
+                        ErrorTrace(
+                            attempt=checked.rewrite_count + 1,
+                            failed_code_or_args=checked.claim_text,
+                            exit_code=2,
+                            truncated_stderr=err_text,
+                            error_fingerprint=compute_error_fingerprint(err_text, 2),
+                        )
+                    )
+                    failed_ids.append(checked.claim_id)
+
+            db.save_claim(checked)
+
+        return {"failed_claim_ids": failed_ids, "auditor_verdicts": verdicts_out}
+
+    def route_after_verifier(state: SpecAuditState) -> str:
+        """Route failed claims back to synthesizer while rewrite_count < cap; else exporter."""
+        failed_ids = list(state.get("failed_claim_ids") or [])
+        if not failed_ids:
+            return "exporter"
+        _, db = _get_env_and_db(state)
+        cap = int(state.get("max_claim_rewrites") or 2)
+        retryable = [
+            cid
+            for cid in failed_ids
+            if (c := db.get_claim(cid)) is not None and c.rewrite_count < cap
+        ]
+        return "synthesizer" if retryable else "exporter"
+
+    def exporter_node(state: SpecAuditState) -> Dict[str, Any]:
+        env, db = _get_env_and_db(state)
+        brief = ResearchBrief.model_validate(state["brief"])
+        plan = ResearchPlan.model_validate(state["plan"])
+        claims = db.list_claims()
+        claims_by_id = {c.claim_id: c for c in claims}
+        recs = [evaluate_recommendation_gate(r, claims_by_id) for r in db.list_recommendations()]
+        for r in recs:
+            db.save_recommendation(r)
+
+        worksheets = [
+            ws for wid in state.get("worksheet_ids", []) if (ws := db.get_worksheet(wid)) is not None
+        ]
+        analysis_gaps = list(state.get("analysis_gaps") or [])
+        report_sections = build_report_sections(
+            brief,
+            plan,
+            claims,
+            recs,
+            analysis_gaps,
+            export_mode="internal_review",
+            executive_summary=state.get("executive_summary"),
+        )
+        report_version = int(state.get("report_version") or 0) + 1
+        draft_payload = {
+            "run_id": state["run_id"],
+            "plan_version": plan.plan_version,
+            "report_version": report_version,
+            "report_status": state.get("report_status", "complete"),
+            "synthesis_provider": str(state.get("synthesis_provider") or "deterministic"),
+            "isolation_meta": dict(state.get("isolation_meta") or {"backend_kind": env.backend_kind}),
+            "analysis_gaps": analysis_gaps,
+            "supplementation_counts": dict(state.get("supplementation_counts") or {}),
+            "discovered_clues": list(state.get("discovered_clues") or []),
+            "scope_expansion_requests": list(state.get("scope_expansion_requests") or []),
+            "plan_change_log": list(state.get("plan_change_log") or []),
+            "auditor_verdicts": list(state.get("auditor_verdicts") or []),
+            "brief": brief.model_dump(),
+            "plan": plan.model_dump(),
+            "report_sections": report_sections,
+            "worksheets": [w.model_dump() for w in worksheets],
+            "claims": [c.model_dump() for c in claims],
+            "recommendations": [r.model_dump() for r in recs],
+        }
+        canonical_json = json.dumps(draft_payload, ensure_ascii=False, sort_keys=True, indent=2)
+        content_sha = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+        db.export_evidence_registry("exports/evidence_registry.json", external_demo=False)
+        db.export_evidence_registry("exports/evidence_registry_public.json", external_demo=True)
+        draft_path = env.write_text(f"exports/draft_report_v{report_version}.json", canonical_json)
+
+        out: Dict[str, Any] = {
+            "report_version": report_version,
+            "report_content_sha256": content_sha,
+            "draft_report_path": str(draft_path),
+            "report_sections": report_sections,
+        }
+        if enable_html_workbench:
+            draft_xlsx = export_worksheets_xlsx(
+                env,
+                db,
+                output_rel_path=f"exports/draft_worksheets_v{report_version}.xlsx",
+                run_id=state["run_id"],
+                brief_dict=brief.model_dump(),
+                plan_dict=plan.model_dump(),
+                report_version=report_version,
+                export_mode="internal_review",
+                only_publishable=False,
+            )
+            draft_docx = export_report_docx(
+                env,
+                db,
+                output_rel_path=f"exports/draft_report_v{report_version}.docx",
+                run_id=state["run_id"],
+                brief_dict=brief.model_dump(),
+                plan_dict=plan.model_dump(),
+                plan_version=plan.plan_version,
+                report_version=report_version,
+                report_content_sha256=content_sha,
+                export_mode="internal_review",
+                analysis_gaps=analysis_gaps,
+                only_publishable=False,
+            )
+            wb_path = export_workbench_html(
+                env,
+                db,
+                output_rel_path=f"exports/draft_workbench_v{report_version}.html",
+                run_id=state["run_id"],
+                brief_dict=brief.model_dump(),
+                plan_version=plan.plan_version,
+                report_version=report_version,
+                report_content_sha256=content_sha,
+                export_mode="internal_review",
+                report_status=state.get("report_status", "complete"),
+                analysis_gaps=analysis_gaps,
+                isolation_meta=dict(state.get("isolation_meta") or {"backend_kind": env.backend_kind}),
+                rewritten_prompt=str(state.get("rewritten_prompt") or ""),
+                report_sections=report_sections,
+                plan_dict=plan.model_dump(),
+                xlsx_path=draft_xlsx,
+                docx_path=draft_docx,
+                only_publishable=False,
+            )
+            out["draft_xlsx_path"] = str(draft_xlsx)
+            out["draft_docx_path"] = str(draft_docx)
+            out["draft_workbench_path"] = str(wb_path)
+        return out
+
+    def human_review_node(state: SpecAuditState) -> Dict[str, Any]:
+        env, db = _get_env_and_db(state)
+        expected_sha = state["report_content_sha256"]
+        report_version = int(state["report_version"])
+        plan_version = int(state["plan_version"])
+
+        review_input = interrupt(
+            {
+                "type": "human_review",
+                "run_id": state["run_id"],
+                "plan_version": plan_version,
+                "report_version": report_version,
+                "report_content_sha256": expected_sha,
+                "draft_report_path": state["draft_report_path"],
+                "claim_ids": state.get("claim_ids", []),
+            }
+        )
+
+        # Version binding anti-overwrite check.
+        if (
+            not isinstance(review_input, dict)
+            or review_input.get("report_content_sha256") != expected_sha
+        ):
+            return {
+                "publish_rejected_reason": (
+                    "Audit trail rejected: report_content_sha256 mismatch (stale review version)."
+                )
+            }
+
+        decisions: Dict[str, Dict[str, str]] = review_input.get("decisions", {})
+        reviewer_name = review_input.get("reviewer_name", "anonymous_reviewer")
+        export_mode = review_input.get("export_mode", "internal_review")
+        reviewed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        updated_claims: List[AuditableClaim] = []
+        decision_records: List[Dict[str, Any]] = []
+        for claim in db.list_claims():
+            d = decisions.get(claim.claim_id)
+            if d:
+                claim.verification.human_review = d.get("status", "pending")  # type: ignore[assignment]
+                claim.verification.reviewer_comment = d.get("comment")
+                claim.verification.reviewed_at = reviewed_at
+            db.save_claim(claim)
+            updated_claims.append(claim)
+            decision_records.append(
+                {
+                    "claim_id": claim.claim_id,
+                    "claim_version": claim.claim_version,
+                    "human_review": claim.verification.human_review,
+                    "reviewer_comment": claim.verification.reviewer_comment,
+                }
+            )
+
+        claims_by_id = {c.claim_id: c for c in updated_claims}
+        updated_recs = [
+            evaluate_recommendation_gate(r, claims_by_id, db=db, export_mode=export_mode)
+            for r in db.list_recommendations()
+        ]
+        for r in updated_recs:
+            db.save_recommendation(r)
+
+        publishable_claim_objs = [
+            c
+            for c in updated_claims
+            if is_claim_publishable(c) and is_claim_exportable(c, db, export_mode)
+        ]
+        publishable_rec_objs = [r for r in updated_recs if r.publishable]
+        publishable_claims = [c.model_dump() for c in publishable_claim_objs]
+        publishable_recs = [r.model_dump() for r in publishable_rec_objs]
+        excluded_claim_ids = [
+            c.claim_id
+            for c in updated_claims
+            if not (is_claim_publishable(c) and is_claim_exportable(c, db, export_mode))
+        ]
+
+        audit_trail = AuditTrailExport(
+            run_id=state["run_id"],
+            plan_version=plan_version,
+            report_version=report_version,
+            report_content_sha256=expected_sha,
+            export_mode=export_mode,
+            reviewer_name=reviewer_name,
+            reviewed_at=reviewed_at,
+            claim_decisions=decision_records,
+        )
+        audit_path = env.write_text(
+            f"exports/audit_trail_v{report_version}.json",
+            audit_trail.model_dump_json(indent=2),
+        )
+        brief_obj = ResearchBrief.model_validate(state["brief"])
+        plan_obj = ResearchPlan.model_validate(state["plan"])
+        gap_records = list(state.get("gap_records") or [])
+        if gap_records:
+            export_gaps = build_export_gaps(gap_records, export_mode)
+        else:
+            export_gaps = [] if export_mode == "external_demo" else list(state.get("analysis_gaps") or [])
+
+        if export_mode == "external_demo":
+            pub_ev = db.list_evidence(exclude_internal=True)
+            usable_pub = [e for e in pub_ev if _first_nonempty_line(env, e) is not None]
+            if not usable_pub:
+                export_status = "no_usable_evidence"
+            elif len(usable_pub) < len(pub_ev):
+                export_status = "partial_evidence"
+            else:
+                export_status = "complete"
+        else:
+            export_status = state.get("report_status", "complete")
+
+        pub_sections = build_report_sections(
+            brief_obj,
+            plan_obj,
+            publishable_claim_objs,
+            publishable_rec_objs,
+            export_gaps,
+            export_mode=export_mode,
+            executive_summary=None if export_mode == "external_demo" else state.get("executive_summary"),
+        )
+        pub_payload = {
+            "run_id": state["run_id"],
+            "plan_version": plan_version,
+            "report_version": report_version,
+            "report_content_sha256": expected_sha,
+            "export_mode": export_mode,
+            "report_status": export_status,
+            "analysis_gaps": export_gaps,
+            "brief": build_export_brief(brief_obj, export_mode),
+            "report_sections": pub_sections,
+            "published_claims": publishable_claims,
+            "published_recommendations": publishable_recs,
+            "excluded_claim_ids": excluded_claim_ids,
+        }
+        pub_path = env.write_text(
+            f"exports/published_report_v{report_version}.json",
+            json.dumps(pub_payload, ensure_ascii=False, indent=2),
+        )
+        out: Dict[str, Any] = {
+            "audit_trail_path": str(audit_path),
+            "published_report_path": str(pub_path),
+            "publish_rejected_reason": None,
+            "report_sections": pub_sections,
+        }
+        if enable_html_workbench:
+            pub_xlsx = export_worksheets_xlsx(
+                env,
+                db,
+                output_rel_path=f"exports/published_worksheets_v{report_version}.xlsx",
+                run_id=state["run_id"],
+                brief_dict=brief_obj.model_dump(),
+                plan_dict=plan_obj.model_dump(),
+                report_version=report_version,
+                export_mode=export_mode,
+                only_publishable=True,
+            )
+            pub_docx = export_report_docx(
+                env,
+                db,
+                output_rel_path=f"exports/published_report_v{report_version}.docx",
+                run_id=state["run_id"],
+                brief_dict=brief_obj.model_dump(),
+                plan_dict=plan_obj.model_dump(),
+                plan_version=plan_version,
+                report_version=report_version,
+                report_content_sha256=expected_sha,
+                export_mode=export_mode,
+                analysis_gaps=export_gaps,
+                only_publishable=True,
+            )
+            pub_wb_path = export_workbench_html(
+                env,
+                db,
+                output_rel_path=f"exports/published_workbench_v{report_version}.html",
+                run_id=state["run_id"],
+                brief_dict=brief_obj.model_dump(),
+                plan_version=plan_version,
+                report_version=report_version,
+                report_content_sha256=expected_sha,
+                export_mode=export_mode,
+                report_status=export_status,
+                analysis_gaps=export_gaps,
+                isolation_meta=dict(state.get("isolation_meta") or {"backend_kind": env.backend_kind}),
+                rewritten_prompt=str(state.get("rewritten_prompt") or ""),
+                audit_trail=audit_trail.model_dump(),
+                report_sections=pub_sections,
+                plan_dict=plan_obj.model_dump(),
+                xlsx_path=pub_xlsx,
+                docx_path=pub_docx,
+                only_publishable=True,
+            )
+            out["published_xlsx_path"] = str(pub_xlsx)
+            out["published_docx_path"] = str(pub_docx)
+            out["published_workbench_path"] = str(pub_wb_path)
+        return out
+
+    builder = StateGraph(SpecAuditState)
+    builder.add_node("intent_planner", intent_planner_node)
+    builder.add_node("plan_approval", plan_approval_node)
+    builder.add_node("collector", collector_node)
+    builder.add_node("analyst", analyst_node)
+    builder.add_node("synthesizer", synthesizer_node)
+    builder.add_node("verifier", verifier_node)
+    builder.add_node("exporter", exporter_node)
+    builder.add_node("human_review", human_review_node)
+
+    builder.add_edge(START, "intent_planner")
+    builder.add_edge("intent_planner", "plan_approval")
+    builder.add_conditional_edges(
+        "plan_approval",
+        route_after_plan_approval,
+        {"collector": "collector", END: END},
+    )
+    builder.add_edge("collector", "analyst")
+    builder.add_edge("analyst", "synthesizer")
+    # Hard single-channel confluence: synthesizer MUST go to verifier; no bypass edge to exporter.
+    builder.add_edge("synthesizer", "verifier")
+    builder.add_conditional_edges(
+        "verifier",
+        route_after_verifier,
+        {"synthesizer": "synthesizer", "exporter": "exporter"},
+    )
+    builder.add_edge("exporter", "human_review")
+    builder.add_edge("human_review", END)
+
+    return builder.compile(checkpointer=checkpointer)
+
+
+def create_sqlite_checkpointer(env: LocalIsolatedEnv) -> Tuple[SqliteSaver, sqlite3.Connection]:
+    """Create a durable SqliteSaver stored inside the run's isolated workspace."""
+    ckpt_path = env.resolve_path("db/checkpoints.sqlite")
+    conn = sqlite3.connect(str(ckpt_path), check_same_thread=False)
+    saver = SqliteSaver(conn)
+    saver.setup()
+    return saver, conn
+
+
+# Exported graph for LangGraph Studio / Server (langgraph.json); Studio attaches its own persistence.
+studio_graph = build_specaudit_graph(checkpointer=None)

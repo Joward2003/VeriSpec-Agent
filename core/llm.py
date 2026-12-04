@@ -1,0 +1,226 @@
+"""Zero-tool structured LLM client supporting OpenAI-compatible and Gemini APIs."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import httpx
+
+_JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+
+class LLMUnavailableError(RuntimeError):
+    """Raised when no LLM provider/key is configured or the remote API call fails."""
+
+
+def load_dotenv_file(dotenv_path: Optional[Path] = None) -> None:
+    """Load simple KEY=VALUE lines from ``.env`` into ``os.environ`` without overwriting existing vars."""
+    path = Path(dotenv_path) if dotenv_path else (Path(__file__).resolve().parent.parent / ".env")
+    if not path.exists() or not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and key not in os.environ and val != "":
+            os.environ[key] = val
+
+
+def extract_json_object(text: str | None) -> Dict[str, Any]:
+    """Extract a JSON dictionary from raw or markdown-fenced LLM output."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise ValueError("Empty LLM response")
+    match = _JSON_BLOCK_RE.search(cleaned)
+    if match:
+        cleaned = match.group(1).strip()
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start or cleaned.startswith("["):
+            raise ValueError("Could not extract JSON object from LLM output") from None
+        try:
+            parsed = json.loads(cleaned[start : end + 1])
+        except json.JSONDecodeError:
+            raise ValueError("Could not extract JSON object from LLM output") from None
+    if isinstance(parsed, dict):
+        return parsed
+    raise ValueError("LLM output must be a JSON object")
+
+
+def _parse_timeout_seconds(raw: Optional[str], default: float = 30.0) -> float:
+    """Parse an env timeout string into a positive finite float, falling back on invalid inputs."""
+    text = (raw or "").strip()
+    if not text:
+        return default
+    try:
+        val = float(text)
+    except ValueError:
+        return default
+    if not math.isfinite(val) or val <= 0.0:
+        return default
+    return val
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    """Runtime configuration resolved from environment variables."""
+
+    provider: str = "auto"  # auto | openai | gemini
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-4o-mini"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    timeout_seconds: float = 30.0
+
+    @classmethod
+    def from_env(cls, dotenv_path: Optional[Path] = None) -> "LLMConfig":
+        """Resolve LLM configuration from ``os.environ`` and optional ``.env`` file."""
+        load_dotenv_file(dotenv_path)
+        return cls(
+            provider=(os.getenv("SPECAUDIT_LLM_PROVIDER", "auto") or "auto").strip().lower(),
+            openai_api_key=(os.getenv("OPENAI_API_KEY", "") or "").strip(),
+            openai_base_url=(os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1") or "https://api.openai.com/v1").rstrip("/"),
+            openai_model=(os.getenv("OPENAI_MODEL", "gpt-4o-mini") or "gpt-4o-mini").strip(),
+            gemini_api_key=(os.getenv("GEMINI_API_KEY", "") or "").strip(),
+            gemini_model=(os.getenv("GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash").strip(),
+            timeout_seconds=_parse_timeout_seconds(os.getenv("SPECAUDIT_LLM_TIMEOUT")),
+        )
+
+    def resolve_provider(self) -> Optional[str]:
+        """Return concrete provider ('openai' | 'gemini') or None if unconfigured."""
+        if self.provider == "openai":
+            return "openai" if self.openai_api_key else None
+        if self.provider == "gemini":
+            return "gemini" if self.gemini_api_key else None
+        if self.openai_api_key:
+            return "openai"
+        if self.gemini_api_key:
+            return "gemini"
+        return None
+
+
+class StructuredLLMClient:
+    """Zero-tool structured JSON client with injectable ``httpx`` transport."""
+
+    def __init__(
+        self,
+        config: Optional[LLMConfig] = None,
+        *,
+        transport: Optional[httpx.BaseTransport] = None,
+    ) -> None:
+        self.config = config or LLMConfig.from_env()
+        self.transport = transport
+
+    @property
+    def active_provider(self) -> Optional[str]:
+        """Concrete configured provider name, or None when running offline."""
+        return self.config.resolve_provider()
+
+    def complete_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        tools: Optional[list[Any]] = None,
+        temperature: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Execute a Zero-Tool JSON completion via OpenAI-compatible or Gemini REST API.
+
+        Enforces Defense 3 (Zero-Tool): ``tools`` MUST be ``None`` (or empty).
+        """
+        if tools:
+            raise ValueError("Zero-Tool violation: StructuredLLMClient refuses non-empty tools.")
+        provider = self.active_provider
+        if not provider:
+            raise LLMUnavailableError("No LLM API key configured (OPENAI_API_KEY / GEMINI_API_KEY).")
+        if provider == "openai":
+            return self._call_openai(system_prompt=system_prompt, user_prompt=user_prompt, temperature=temperature)
+        if provider == "gemini":
+            return self._call_gemini(system_prompt=system_prompt, user_prompt=user_prompt, temperature=temperature)
+        raise LLMUnavailableError(f"Unsupported LLM provider: {provider}")
+
+    def _build_http_client(self) -> httpx.Client:
+        kwargs: Dict[str, Any] = {"timeout": self.config.timeout_seconds}
+        if self.transport is not None:
+            kwargs["transport"] = self.transport
+        return httpx.Client(**kwargs)
+
+    def _call_openai(self, *, system_prompt: str, user_prompt: str, temperature: float) -> Dict[str, Any]:
+        url = f"{self.config.openai_base_url}/chat/completions"
+        payload = {
+            "model": self.config.openai_model,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        headers = {
+            "Authorization": f"Bearer {self.config.openai_api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            with self._build_http_client() as client:
+                resp = client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+            message = body["choices"][0]["message"]
+            if message.get("tool_calls") or message.get("function_call"):
+                raise LLMUnavailableError("Zero-Tool violation: model requested a tool.")
+            parsed = extract_json_object(message["content"])
+            parsed.setdefault("_provider", f"openai:{self.config.openai_model}")
+            return parsed
+        except LLMUnavailableError:
+            raise
+        except Exception as exc:
+            raise LLMUnavailableError("OpenAI completion failed") from exc
+
+    def _call_gemini(self, *, system_prompt: str, user_prompt: str, temperature: float) -> Dict[str, Any]:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.config.gemini_model}:generateContent"
+        )
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {
+                "temperature": temperature,
+                "responseMimeType": "application/json",
+            },
+        }
+        try:
+            with self._build_http_client() as client:
+                resp = client.post(
+                    url,
+                    params={"key": self.config.gemini_api_key},
+                    headers={"Content-Type": "application/json"},
+                    json=payload,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+            candidates = body.get("candidates") or []
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            if any("functionCall" in part for part in parts):
+                raise LLMUnavailableError("Zero-Tool violation: model requested a tool.")
+            text = "".join(str(p.get("text", "")) for p in parts)
+            parsed = extract_json_object(text)
+            parsed.setdefault("_provider", f"gemini:{self.config.gemini_model}")
+            return parsed
+        except LLMUnavailableError:
+            raise
+        except Exception as exc:
+            raise LLMUnavailableError("Gemini completion failed") from exc

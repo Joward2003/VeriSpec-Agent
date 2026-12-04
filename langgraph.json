@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "specaudit": "./core/graph.py:studio_graph"
+  },
+  "env": ".env"
+}

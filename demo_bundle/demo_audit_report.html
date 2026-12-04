@@ -1,0 +1,2117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VeriSpec · 证据审阅工作台</title>
+  <style>
+    :root {
+      --bg: #F4F6F8;
+      --surface: #FFFFFF;
+      --surface-soft: #F8FAFC;
+      --surface-tint: #EEF3FC;
+      --border: #D9E0E8;
+      --border-strong: #C2CDD9;
+      --ink: #14243A;
+      --ink-2: #334155;
+      --muted: #64748B;
+      --cobalt: #2459C8;
+      --cobalt-hover: #1D4ED8;
+      --green: #15803D;
+      --green-bg: #ECFDF5;
+      --green-bd: #BBF7D0;
+      --amber: #B47B2B;
+      --amber-bg: #FFFBEB;
+      --amber-bd: #FDE68A;
+      --red: #B91C1C;
+      --red-bg: #FEF2F2;
+      --red-bd: #FECACA;
+      --rail-w: 208px;
+      --header-h: 56px;
+      --footer-h: 52px;
+      --radius: 8px;
+      --shadow-sm: 0 1px 2px rgba(20, 36, 58, 0.05);
+      --shadow-md: 0 8px 24px rgba(20, 36, 58, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    button { font: inherit; cursor: pointer; }
+    input, textarea { font: inherit; }
+
+    /* Global Fixed Top Header (56px) */
+    .topbar {
+      height: var(--header-h);
+      flex: 0 0 var(--header-h);
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: 0 18px;
+      gap: 12px;
+      z-index: 20;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-lockup {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1;
+    }
+    .brand-divider {
+      width: 1px;
+      height: 16px;
+      background: var(--border-strong);
+      flex-shrink: 0;
+    }
+    .phase-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .run-subtitle {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 4-Step Stepper */
+    .stepper {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+    }
+    .step-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .step-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .step-item.done { color: var(--green); }
+    .step-item.done .step-dot {
+      background: var(--green-bg);
+      color: var(--green);
+      border: 1px solid var(--green-bd);
+    }
+    .step-item.active { color: var(--cobalt); font-weight: 700; }
+    .step-item.active .step-dot {
+      background: var(--cobalt);
+      color: #FFFFFF;
+    }
+    .step-sep { color: var(--border-strong); font-size: 11px; }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+    }
+    .status-pill.pending { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .status-pill.approved { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
+    .status-pill.rejected { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+    .mode-pill {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    /* Main 3-Column Shell */
+    .shell {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* Collapsible Left Rail (208px <-> 64px) */
+    .left-rail {
+      width: var(--rail-w);
+      flex: 0 0 var(--rail-w);
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: width 150ms ease, flex-basis 150ms ease;
+      overflow: hidden;
+    }
+    body.rail-collapsed .left-rail {
+      width: 64px;
+      flex-basis: 64px;
+    }
+    .rail-top { padding: 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .rail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 4px 8px;
+    }
+    .rail-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .rail-toggle {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+    .rail-toggle:hover { background: var(--surface-tint); border-color: var(--cobalt); color: var(--cobalt); }
+    .rail-nav-btn {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      border-radius: 7px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      text-align: left;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .rail-nav-btn:hover { background: var(--surface-soft); }
+    .rail-nav-btn.active {
+      background: var(--surface-tint);
+      border-color: #C7D7F9;
+      color: var(--cobalt);
+      font-weight: 700;
+    }
+    .rail-nav-left { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+    .rail-icon {
+      width: 20px;
+      text-align: center;
+      flex-shrink: 0;
+      font-size: 13px;
+    }
+    .rail-count {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .rail-nav-btn.active .rail-count {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+    }
+    body.rail-collapsed .rail-brand,
+    body.rail-collapsed .rail-label,
+    body.rail-collapsed .rail-count,
+    body.rail-collapsed .rail-meta-detail { display: none; }
+    body.rail-collapsed .rail-head { justify-content: center; }
+    body.rail-collapsed .rail-nav-btn { justify-content: center; padding: 9px 6px; }
+
+    .rail-bottom {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-soft);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .rail-meta-line { margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Center + Right Split Workspace */
+    .workspace {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(430px, 1.05fr) minmax(380px, 0.95fr);
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Middle Column: Claims / Matrix / Summary */
+    .center-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .center-toolbar {
+      flex: 0 0 auto;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .filter-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .filter-pill.active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #FFFFFF;
+    }
+    .kbd-hint { font-size: 11px; color: var(--muted); }
+    .kbd {
+      display: inline-block;
+      padding: 0 5px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface-soft);
+      font-size: 10px;
+      color: var(--ink-2);
+    }
+
+    .center-scroll {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 14px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* Cards & Claim Rows */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+    .card-hd {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+    .card-sub { font-size: 11px; color: var(--muted); }
+    .card-bd { padding: 12px 14px; }
+
+    .claim-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .claim-card:hover { border-color: var(--border-strong); }
+    .claim-card.selected {
+      border-color: var(--cobalt);
+      box-shadow: 0 0 0 2px rgba(36, 89, 200, 0.12);
+    }
+    .claim-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .claim-id { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+    }
+    .badge.l1 { background: #EFF6FF; color: #1D4ED8; border-color: #BFDBFE; }
+    .badge.l2 { background: #F0FDF4; color: #15803D; border-color: #BBF7D0; }
+    .badge.l3 { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .badge.ok { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .badge.bad { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+
+    .claim-stmt {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 8px;
+    }
+    .src-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .src-chip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid #C7D7F9;
+      background: var(--surface-tint);
+      color: var(--cobalt);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .src-chip:hover { background: #DCE7FB; }
+    .src-chip.active { background: var(--cobalt); color: #FFFFFF; border-color: var(--cobalt); }
+
+    /* Formula / Worksheet Accordion */
+    .ws-box {
+      margin-top: 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-soft);
+      overflow: hidden;
+    }
+    .ws-summary {
+      padding: 7px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+      background: var(--surface-soft);
+      border: 0;
+      width: 100%;
+      text-align: left;
+    }
+    .ws-detail { padding: 8px 10px; border-top: 1px solid var(--border); font-size: 12px; display: none; }
+    .ws-box.open .ws-detail { display: block; }
+    .ws-pre {
+      margin: 6px 0 0;
+      padding: 8px;
+      border-radius: 5px;
+      background: #0F172A;
+      color: #E2E8F0;
+      font-size: 11px;
+      overflow-x: auto;
+    }
+
+    /* Verification & Action Controls */
+    .claim-checks {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      margin-top: 6px;
+    }
+    .action-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+    .btn-sm {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+    }
+    .btn-sm:hover { border-color: var(--border-strong); background: var(--surface-soft); }
+    .btn-approve.active { background: var(--green); border-color: var(--green); color: #FFFFFF; }
+    .btn-revision.active { background: var(--amber); border-color: var(--amber); color: #FFFFFF; }
+    .btn-reject.active { background: var(--red); border-color: var(--red); color: #FFFFFF; }
+
+    .taxonomy-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tax-chip {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--muted);
+    }
+    .tax-chip.active {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: var(--amber);
+      font-weight: 600;
+    }
+    .comment-input {
+      width: 100%;
+      margin-top: 8px;
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--ink);
+      background: var(--surface);
+    }
+    .comment-input:focus { outline: none; border-color: var(--cobalt); }
+
+    /* Recommendations & 5-stage Context */
+    .rec-item {
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-bottom: 8px;
+      background: var(--surface-soft);
+    }
+    .rec-item.blocked {
+      border-color: var(--amber-bd);
+      background: var(--amber-bg);
+    }
+    .rec-item:last-child { margin-bottom: 0; }
+    .narrative-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .narrative-item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .narrative-k { font-weight: 700; color: var(--ink); margin-bottom: 2px; }
+
+    /* Spec Parameter Matrix Table (Elicit Style) */
+    .matrix-wrap { overflow-x: auto; }
+    table.matrix {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    table.matrix th, table.matrix td {
+      padding: 7px 9px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      white-space: nowrap;
+    }
+    table.matrix th {
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 11px;
+    }
+    table.matrix tr:hover td { background: #F8FAFF; }
+
+    /* Right Column: Standalone Snapshot Reader */
+    .right-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--surface);
+    }
+    .snapshot-bar {
+      flex: 0 0 auto;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .snapshot-meta { min-width: 0; }
+    .snapshot-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .snapshot-domain {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .quote-banner {
+      flex: 0 0 auto;
+      padding: 8px 14px;
+      background: var(--amber-bg);
+      border-bottom: 1px solid var(--amber-bd);
+      font-size: 12px;
+      color: #78350F;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .snapshot-frame-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      background: #FFFFFF;
+    }
+    #snapshot-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    /* Bottom Fixed Action Footer */
+    .footer-bar {
+      height: var(--footer-h);
+      flex: 0 0 var(--footer-h);
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 25;
+    }
+    .footer-status { font-size: 12px; color: var(--muted); }
+    .footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      position: relative;
+    }
+    .btn-outline {
+      padding: 7px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .btn-outline:hover { background: var(--surface-soft); border-color: var(--ink); }
+    .btn-primary {
+      padding: 7px 15px;
+      border-radius: 7px;
+      border: 1px solid var(--cobalt);
+      background: var(--cobalt);
+      color: #FFFFFF;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .btn-primary:hover { background: var(--cobalt-hover); }
+
+    .export-menu {
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 8px);
+      width: 250px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: var(--shadow-md);
+      padding: 6px;
+      display: none;
+      z-index: 40;
+    }
+    .export-menu.open { display: block; }
+    .menu-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .menu-item:hover { background: var(--surface-tint); color: var(--cobalt); }
+    .menu-item-sub { font-size: 11px; color: var(--muted); }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 1024px) {
+      body { overflow: auto; }
+      .workspace { grid-template-columns: 1fr; overflow: visible; }
+      .right-pane { min-height: 460px; border-top: 1px solid var(--border); }
+    }
+
+    @media print {
+      .topbar, .left-rail, .center-toolbar, .footer-bar, .action-btns, .taxonomy-row, .comment-input {
+        display: none !important;
+      }
+      body, .shell, .workspace, .center-pane, .center-scroll {
+        height: auto !important;
+        overflow: visible !important;
+        display: block !important;
+        background: #FFFFFF !important;
+      }
+      .right-pane { display: none !important; }
+      .claim-card, .card { break-inside: avoid; box-shadow: none; margin-bottom: 10px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Fixed 56px Global Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-lockup" aria-label="VeriSpec">
+        <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="28" height="28" rx="7" fill="#14243A"/>
+          <circle cx="13" cy="13" r="6.5" stroke="#38BDF8" stroke-width="2"/>
+          <path d="M10.4 13.1L12.3 15L16.1 10.9" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M18 18L21.5 21.5" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">VeriSpec</span>
+      </div>
+      <span class="brand-divider"></span>
+      <span class="phase-title">证据审阅</span>
+      <span class="run-subtitle" id="header-run-subtitle">—</span>
+    </div>
+
+    <nav class="stepper" aria-label="研究流程步骤">
+      <span class="step-item done"><span class="step-dot">✓</span>需求</span>
+      <span class="step-sep">→</span>
+      <span class="step-item done"><span class="step-dot">✓</span>计划</span>
+      <span class="step-sep">→</span>
+      <span class="step-item done"><span class="step-dot">✓</span>执行</span>
+      <span class="step-sep">→</span>
+      <span class="step-item active"><span class="step-dot">4</span>审阅</span>
+    </nav>
+
+    <div class="topbar-right">
+      <span class="mode-pill mono" id="header-mode-badge">—</span>
+      <span class="status-pill pending" id="header-status-pill">待审阅</span>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- Collapsible Left Rail -->
+    <aside class="left-rail" aria-label="视图导航">
+      <div class="rail-top">
+        <div class="rail-head">
+          <span class="rail-brand">VeriSpec</span>
+          <button type="button" class="rail-toggle" id="rail-toggle-btn" title="折叠/展开导航 ([)">⇄</button>
+        </div>
+
+        <button type="button" class="rail-nav-btn active" data-nav="claims">
+          <span class="rail-nav-left"><span class="rail-icon">☑</span><span class="rail-label">结论审阅</span></span>
+          <span class="rail-count" id="nav-claims-count">0</span>
+        </button>
+
+        <button type="button" class="rail-nav-btn" data-nav="matrix">
+          <span class="rail-nav-left"><span class="rail-icon">⊞</span><span class="rail-label">参数矩阵</span></span>
+          <span class="rail-count" id="nav-matrix-count">0</span>
+        </button>
+
+        <button type="button" class="rail-nav-btn" data-nav="narrative">
+          <span class="rail-nav-left"><span class="rail-icon">≡</span><span class="rail-label">五段式摘要</span></span>
+          <span class="rail-count" id="nav-ws-count">0</span>
+        </button>
+      </div>
+
+      <div class="rail-bottom">
+        <div class="rail-meta-detail">
+          <div class="rail-meta-line mono" id="rail-run-id">run_id: —</div>
+          <div class="rail-meta-line tabular" id="rail-versions">Plan v1 · Report v1</div>
+          <div class="rail-meta-line mono" id="rail-sha">sha256: —</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Middle + Right 2-Pane Audit Area -->
+    <main class="workspace">
+      <section class="center-pane">
+        <div class="center-toolbar">
+          <div class="filter-pills" id="claim-filters">
+            <button type="button" class="filter-pill active" data-filter="all">全部 <span class="tabular" id="f-all">0</span></button>
+            <button type="button" class="filter-pill" data-filter="pending">待审 <span class="tabular" id="f-pending">0</span></button>
+            <button type="button" class="filter-pill" data-filter="approved">已批 <span class="tabular" id="f-approved">0</span></button>
+            <button type="button" class="filter-pill" data-filter="issues">需调整 <span class="tabular" id="f-issues">0</span></button>
+          </div>
+          <span class="kbd-hint"><span class="kbd">j</span>/<span class="kbd">k</span> 切换结论 · <span class="kbd">[</span> 折叠导航</span>
+        </div>
+
+        <div class="center-scroll">
+          <!-- View 1: Claims & Cascading Recommendations -->
+          <div id="view-claims">
+            <div id="claims-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+            <div class="card" style="margin-top:12px;">
+              <div class="card-hd">
+                <span class="card-title">行动建议（级联门禁）</span>
+                <span class="card-sub" id="rec-summary-hint">前置结论未全数批准时自动降级阻断</span>
+              </div>
+              <div class="card-bd" id="recommendations-box"></div>
+            </div>
+
+            <div class="card" style="margin-top:12px;">
+              <div class="card-hd">
+                <span class="card-title">五段式决策脉络</span>
+                <span class="card-sub" id="scenario-chip">—</span>
+              </div>
+              <div class="card-bd" id="narrative-preview"></div>
+            </div>
+          </div>
+
+          <!-- View 2: Elicit-style Spec Matrix -->
+          <div id="view-matrix" class="hidden">
+            <div class="card">
+              <div class="card-hd">
+                <span class="card-title">参数对比矩阵</span>
+                <span class="card-sub">点击信源编号可在右侧打开对应网页快照</span>
+              </div>
+              <div class="card-bd matrix-wrap" id="matrix-table-box"></div>
+            </div>
+          </div>
+
+          <!-- View 3: Five-Stage Summary & Calculation Ledger -->
+          <div id="view-narrative" class="hidden">
+            <div class="card">
+              <div class="card-hd">
+                <span class="card-title">五段式决策脉络</span>
+                <span class="card-sub" id="narrative-mode-hint">—</span>
+              </div>
+              <div class="card-bd" id="narrative-full"></div>
+            </div>
+
+            <div class="card" style="margin-top:12px;">
+              <div class="card-hd">
+                <span class="card-title">核算底稿与公式台账</span>
+                <span class="card-sub">Python 确定性计算链路</span>
+              </div>
+              <div class="card-bd" id="worksheets-full"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Standalone Right Column: Webpage Snapshot Reader -->
+      <section class="right-pane" aria-label="网页快照原文">
+        <div class="snapshot-bar">
+          <div class="snapshot-meta">
+            <div class="snapshot-title">
+              <span>网页快照原文</span>
+              <span class="badge mono" id="active-source-badge">未选择</span>
+            </div>
+            <div class="snapshot-domain" id="snapshot-domain-line">点击左侧结论中的信源标签即可定位并高亮引文</div>
+          </div>
+          <a id="snapshot-origin-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-sm hidden" style="text-decoration:none;">原网页 ↗</a>
+        </div>
+
+        <div class="quote-banner" id="quote-banner">
+          <strong style="flex-shrink:0;">定位引文：</strong>
+          <span id="quote-preview-text">请在左侧选择一条包含逐字引文的结论或参数来源。</span>
+        </div>
+
+        <div class="snapshot-frame-wrap">
+          <iframe id="snapshot-frame" sandbox="allow-same-origin" title="信源网页快照原文"></iframe>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Clean 2-Button Fixed Footer -->
+  <footer class="footer-bar">
+    <div class="footer-status" id="footer-audit-summary">正在统计审阅进度…</div>
+    <div class="footer-actions">
+      <button type="button" class="btn-outline" id="export-xlsx-btn">导出底稿</button>
+
+      <div style="position:relative;">
+        <button type="button" class="btn-primary" id="export-report-toggle">导出报告 ▾</button>
+        <div class="export-menu" id="export-menu">
+          <button type="button" class="menu-item" id="export-docx-btn">
+            <span>导出 Word 报告 (.docx)</span>
+            <span class="menu-item-sub">含执行摘要、参数矩阵、可视化图表与审阅尾注</span>
+          </button>
+          <button type="button" class="menu-item" id="export-pdf-btn">
+            <span>打印 / 另存为 PDF</span>
+            <span class="menu-item-sub">调用系统排版视图输出可读报告</span>
+          </button>
+          <button type="button" class="menu-item" id="export-audit-trail-btn">
+            <span>导出审阅记录 (audit_trail.json)</span>
+            <span class="menu-item-sub">用于 CLI 复核门禁与正式发布</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script id="specaudit-payload" type="application/json">{
+  "run_id": "demo_public_001",
+  "export_mode": "external_demo",
+  "report_status": "complete",
+  "plan_version": 1,
+  "report_version": 1,
+  "report_content_sha256": "64af1c6ab70391beaaaf0c7b932faab0efcc065afe1359eced2442246be0e321",
+  "isolation_meta": {
+    "backend_kind": "local"
+  },
+  "analysis_gaps": [],
+  "brief": {
+    "brief_id": "brief_demo_public_001",
+    "our_product": "Xiaomi 15",
+    "scenario": "feature_launch",
+    "target_market": "中国大陆智能手机市场",
+    "target_users": "关注高刷新率屏幕、重负载性能与价格差异的智能手机消费者",
+    "core_decision": "评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。"
+  },
+  "rewritten_prompt": "[SpecAudit Structured Brief]\n- 业务场景: feature_launch\n- 我方锚点产品: Xiaomi 15\n- 对比样本边界: Xiaomi 15、OPPO Find X8、vivo X200（目标市场: 中国大陆智能手机市场）\n- 核心决策问题: 评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。\n- 重点核查维度: 120Hz LTPO 屏幕配置及其在目标机型中的普及情况、官方首发价差（统一存储与内存配置、上市时间及价格口径）、重负载场景下的机身发热表现、重负载场景下的帧率稳定性与掉帧口碑\n- 审计执行硬约束: 仅限权威信源白名单域名采集；保持价格与评论同口径校验；所有数值须由 Python 核算底稿生成并核查真实反例与体验落差。",
+  "report_sections": {
+    "executive_summary": "[功能上线评估（Feature Launch）] 围绕 Xiaomi 15 完成 3 款样本对照，输出 4 条可审计结论与 1 项建议。",
+    "business_context": {
+      "our_product": "Xiaomi 15",
+      "scenario": "feature_launch",
+      "scenario_label": "功能上线评估（Feature Launch）",
+      "core_decision": "评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。",
+      "target_market": "中国大陆智能手机市场",
+      "target_users": "关注高刷新率屏幕、重负载性能与价格差异的智能手机消费者"
+    },
+    "comparison_set": [
+      {
+        "sku_name": "Xiaomi 15",
+        "role": "我方特性上线基准对照",
+        "selection_reason": "用于锚定拟上线核心卖点在同价位段的普及基线与定价空间。"
+      },
+      {
+        "sku_name": "OPPO Find X8",
+        "role": "同价位特性对照标杆",
+        "selection_reason": "具备明确规格与重负载口碑样本的同价位直接竞品，用于核查宣传落差。"
+      },
+      {
+        "sku_name": "vivo X200",
+        "role": "同价位特性对照标杆",
+        "selection_reason": "具备明确规格与重负载口碑样本的同价位直接竞品，用于核查宣传落差。"
+      }
+    ],
+    "key_findings": [
+      {
+        "claim_id": "claim_001",
+        "sub_question_id": "sq_spec",
+        "claim_type": "fact",
+        "claim_text": "针对 Xiaomi 15 对照基准：小米官方 Xiaomi 15 技术规格书",
+        "worksheet_id": null
+      },
+      {
+        "claim_id": "claim_002",
+        "sub_question_id": "sq_price",
+        "claim_type": "metric",
+        "claim_text": "同地区同渠道同价格口径下，版本总价差为 -300 元。",
+        "worksheet_id": "ws_price_diff"
+      },
+      {
+        "claim_id": "claim_003",
+        "sub_question_id": "sq_coverage",
+        "claim_type": "metric",
+        "claim_text": "样本内统计显示，本次对比的 3 款有效样本中有 3 款支持 120hz_ltpo。",
+        "worksheet_id": "ws_ltpo_support"
+      },
+      {
+        "claim_id": "claim_004",
+        "sub_question_id": "sq_gap",
+        "claim_type": "metric",
+        "claim_text": "结合去重后有效评论分母统计，高刷重负载发热掉帧 提及率为 30.0%（3/10），建议 Xiaomi 15 在上线前强化重负载稳帧温控。",
+        "worksheet_id": "ws_voc_rate"
+      }
+    ],
+    "business_impact": {
+      "items": [
+        {
+          "claim_id": "claim_001",
+          "business_impact": "为 评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。 建立同价位配置基准线。",
+          "limitations": []
+        },
+        {
+          "claim_id": "claim_002",
+          "business_impact": "辅助 Xiaomi 15 评估高配 SKU 价差梯度。",
+          "limitations": []
+        },
+        {
+          "claim_id": "claim_003",
+          "business_impact": "确认入选 3 款竞品中的核心特性水位线。",
+          "limitations": []
+        },
+        {
+          "claim_id": "claim_004",
+          "business_impact": "直接量化“评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。”的宣传与体验落差比例。",
+          "limitations": [
+            "相反体验反例 [src_009, platform=jd_mall]: vivo X200 120Hz LTPO 屏幕与 5800mAh 大电池表现突出，游戏重负载下整体不烫且帧率稳定。",
+            "相反体验反例 [src_006, platform=jd_mall]: 天玑9400 温控好，重负载场景稳帧表现尚可但温度偏高。"
+          ]
+        }
+      ],
+      "scenario_focus": "特性上线门槛水位线、同口径价差与重负载验收清单项"
+    },
+    "next_actions": [
+      {
+        "rec_id": "rec_001",
+        "action_tag": "Improve",
+        "recommendation_text": "针对 Xiaomi 15（目标：评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。），首版上线前应纳入重负载 30 分钟稳帧与温控验收项。",
+        "expected_benefit": "降低高刷参数领先但重负载体验翻车的口碑落差风险。",
+        "tradeoffs": "可能小幅增加首版温控调优与测试周期。",
+        "validation_conditions": "完成同环境 30 分钟重负载帧率抖动与背温实测。",
+        "publishable": true
+      }
+    ],
+    "analysis_gaps": []
+  },
+  "spec_matrix": [
+    {
+      "sku_name": "Xiaomi 15",
+      "role": "我方特性上线基准对照",
+      "price_cny": 4499.0,
+      "ram_gb": 12,
+      "storage_gb": 256,
+      "display_refresh_hz": 120,
+      "supports_ltpo": true,
+      "battery_mah": 5400,
+      "charging_w": 90,
+      "evidence_id": "src_002"
+    },
+    {
+      "sku_name": "OPPO Find X8",
+      "role": "同价位特性对照标杆",
+      "price_cny": 4199.0,
+      "ram_gb": 12,
+      "storage_gb": 256,
+      "display_refresh_hz": 120,
+      "supports_ltpo": true,
+      "battery_mah": 5630,
+      "charging_w": 80,
+      "evidence_id": "src_005"
+    },
+    {
+      "sku_name": "vivo X200",
+      "role": "同价位特性对照标杆",
+      "price_cny": 4299.0,
+      "ram_gb": 12,
+      "storage_gb": 256,
+      "display_refresh_hz": 120,
+      "supports_ltpo": true,
+      "battery_mah": 5800,
+      "charging_w": 90,
+      "evidence_id": "src_008"
+    }
+  ],
+  "evidence_meta": {
+    "src_001": {
+      "sku_name": "Xiaomi 15",
+      "source_type": "official_spec",
+      "domain": "www.mi.com",
+      "original_url": "https://www.mi.com/xiaomi-15/specs",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-10-29"
+    },
+    "src_002": {
+      "sku_name": "Xiaomi 15",
+      "source_type": "official_spec",
+      "domain": "item.jd.com",
+      "original_url": "https://item.jd.com/100120150001.html",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-10-31"
+    },
+    "src_003": {
+      "sku_name": "Xiaomi 15",
+      "source_type": "ecommerce_review",
+      "domain": "www.ithome.com",
+      "original_url": "https://www.ithome.com/0/806/150.htm",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-11-18"
+    },
+    "src_004": {
+      "sku_name": "OPPO Find X8",
+      "source_type": "official_spec",
+      "domain": "www.oppo.com",
+      "original_url": "https://www.oppo.com/cn/smartphones/series-find-x/find-x8/specs/",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-10-24"
+    },
+    "src_005": {
+      "sku_name": "OPPO Find X8",
+      "source_type": "official_spec",
+      "domain": "item.jd.com",
+      "original_url": "https://item.jd.com/100120880002.html",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-10-30"
+    },
+    "src_006": {
+      "sku_name": "OPPO Find X8",
+      "source_type": "ecommerce_review",
+      "domain": "www.notebookcheck.net",
+      "original_url": "https://www.notebookcheck.net/OPPO-Find-X8-Review.912008.0.html",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-11-16"
+    },
+    "src_007": {
+      "sku_name": "vivo X200",
+      "source_type": "official_spec",
+      "domain": "www.vivo.com.cn",
+      "original_url": "https://www.vivo.com.cn/vivo/x200/params",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-10-14"
+    },
+    "src_008": {
+      "sku_name": "vivo X200",
+      "source_type": "official_spec",
+      "domain": "item.jd.com",
+      "original_url": "https://item.jd.com/100120200003.html",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-10-19"
+    },
+    "src_009": {
+      "sku_name": "vivo X200",
+      "source_type": "ecommerce_review",
+      "domain": "www.gsmarena.com",
+      "original_url": "https://www.gsmarena.com/vivo_x200-review-2765.php",
+      "captured_at": "2026-12-04T08:26:26Z",
+      "published_at": "2024-11-08"
+    }
+  },
+  "office_downloads": {
+    "xlsx_filename": "published_worksheets_v1.xlsx",
+    "xlsx_b64": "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",
+    "docx_filename": "published_report_v1.docx",
+    "docx_b64": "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"
+  },
+  "claims": [
+    {
+      "claim_id": "claim_001",
+      "claim_version": 1,
+      "sub_question_id": "sq_spec",
+      "claim_type": "fact",
+      "claim_text": "针对 Xiaomi 15 对照基准：小米官方 Xiaomi 15 技术规格书",
+      "business_impact": "为 评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。 建立同价位配置基准线。",
+      "evidence_spans": [
+        {
+          "evidence_id": "src_001",
+          "exact_quote": "小米官方 Xiaomi 15 技术规格书",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        }
+      ],
+      "worksheet_id": null,
+      "limitations_and_counterexamples": [],
+      "rewrite_count": 0,
+      "error_memory": [],
+      "verification": {
+        "source_exists": true,
+        "quote_exact_match": true,
+        "numeric_consistent": "pass",
+        "level1_errors": [],
+        "semantic_support": "supported",
+        "comparison_consistent": true,
+        "counterexample_checked": true,
+        "verifier_notes": "L2 独立审查通过：语义支撑充分、可比口径一致且边界说明完整。",
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified",
+        "reviewed_at": "2026-12-04T08:26:28Z"
+      }
+    },
+    {
+      "claim_id": "claim_002",
+      "claim_version": 1,
+      "sub_question_id": "sq_price",
+      "claim_type": "metric",
+      "claim_text": "同地区同渠道同价格口径下，版本总价差为 -300 元。",
+      "business_impact": "辅助 Xiaomi 15 评估高配 SKU 价差梯度。",
+      "evidence_spans": [
+        {
+          "evidence_id": "src_002",
+          "exact_quote": "京东自营 Xiaomi 15 12GB+256GB 官方首发定价页",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        },
+        {
+          "evidence_id": "src_005",
+          "exact_quote": "京东自营 OPPO Find X8 12GB+256GB 官方首发价页",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        }
+      ],
+      "worksheet_id": "ws_price_diff",
+      "limitations_and_counterexamples": [],
+      "rewrite_count": 0,
+      "error_memory": [],
+      "verification": {
+        "source_exists": true,
+        "quote_exact_match": true,
+        "numeric_consistent": "pass",
+        "level1_errors": [],
+        "semantic_support": "supported",
+        "comparison_consistent": true,
+        "counterexample_checked": true,
+        "verifier_notes": "L2 独立审查通过：语义支撑充分、可比口径一致且边界说明完整。",
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified",
+        "reviewed_at": "2026-12-04T08:26:28Z"
+      }
+    },
+    {
+      "claim_id": "claim_003",
+      "claim_version": 1,
+      "sub_question_id": "sq_coverage",
+      "claim_type": "metric",
+      "claim_text": "样本内统计显示，本次对比的 3 款有效样本中有 3 款支持 120hz_ltpo。",
+      "business_impact": "确认入选 3 款竞品中的核心特性水位线。",
+      "evidence_spans": [
+        {
+          "evidence_id": "src_001",
+          "exact_quote": "小米官方 Xiaomi 15 技术规格书",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        },
+        {
+          "evidence_id": "src_004",
+          "exact_quote": "OPPO 官方 Find X8 规格参数",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        },
+        {
+          "evidence_id": "src_007",
+          "exact_quote": "vivo 官方 X200 参数配置页",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        }
+      ],
+      "worksheet_id": "ws_ltpo_support",
+      "limitations_and_counterexamples": [],
+      "rewrite_count": 0,
+      "error_memory": [],
+      "verification": {
+        "source_exists": true,
+        "quote_exact_match": true,
+        "numeric_consistent": "pass",
+        "level1_errors": [],
+        "semantic_support": "supported",
+        "comparison_consistent": true,
+        "counterexample_checked": true,
+        "verifier_notes": "L2 独立审查通过：语义支撑充分、可比口径一致且边界说明完整。",
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified",
+        "reviewed_at": "2026-12-04T08:26:28Z"
+      }
+    },
+    {
+      "claim_id": "claim_004",
+      "claim_version": 1,
+      "sub_question_id": "sq_gap",
+      "claim_type": "metric",
+      "claim_text": "结合去重后有效评论分母统计，高刷重负载发热掉帧 提及率为 30.0%（3/10），建议 Xiaomi 15 在上线前强化重负载稳帧温控。",
+      "business_impact": "直接量化“评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。”的宣传与体验落差比例。",
+      "evidence_spans": [
+        {
+          "evidence_id": "src_003",
+          "exact_quote": "Xiaomi 15 120Hz LTPO 重负载游戏实测出现发热与轻微掉帧，日常续航稳定。",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        },
+        {
+          "evidence_id": "src_006",
+          "exact_quote": "OPPO Find X8 120Hz LTPO 屏幕与日常续航均衡，重负载游戏与高亮度录像持续输出阶段存在降频与轻度掉帧。",
+          "dom_locator": "main > p:nth-child(1)",
+          "quote_verified": true
+        }
+      ],
+      "worksheet_id": "ws_voc_rate",
+      "limitations_and_counterexamples": [
+        "相反体验反例 [src_009, platform=jd_mall]: vivo X200 120Hz LTPO 屏幕与 5800mAh 大电池表现突出，游戏重负载下整体不烫且帧率稳定。",
+        "相反体验反例 [src_006, platform=jd_mall]: 天玑9400 温控好，重负载场景稳帧表现尚可但温度偏高。"
+      ],
+      "rewrite_count": 0,
+      "error_memory": [],
+      "verification": {
+        "source_exists": true,
+        "quote_exact_match": true,
+        "numeric_consistent": "pass",
+        "level1_errors": [],
+        "semantic_support": "supported",
+        "comparison_consistent": true,
+        "counterexample_checked": true,
+        "verifier_notes": "L2 独立审查通过：语义支撑充分、可比口径一致且边界说明完整。",
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified",
+        "reviewed_at": "2026-12-04T08:26:28Z"
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "rec_id": "rec_001",
+      "action_tag": "Improve",
+      "recommendation_text": "针对 Xiaomi 15（目标：评估 120Hz LTPO 特性在目标机型上的普及情况，并比较官方首发价格差异及重负载场景下的发热、掉帧口碑。），首版上线前应纳入重负载 30 分钟稳帧与温控验收项。",
+      "supporting_claim_ids": [
+        "claim_001",
+        "claim_004"
+      ],
+      "expected_benefit": "降低高刷参数领先但重负载体验翻车的口碑落差风险。",
+      "tradeoffs": "可能小幅增加首版温控调优与测试周期。",
+      "validation_conditions": "完成同环境 30 分钟重负载帧率抖动与背温实测。",
+      "publishable": true
+    }
+  ],
+  "worksheets": [
+    {
+      "worksheet_id": "ws_ltpo_support",
+      "metric_name": "within_sample_support_120hz_ltpo",
+      "comparable_conditions": {
+        "region": "CN",
+        "channel": "official_store",
+        "price_type": "launch",
+        "date": "2026-11-01"
+      },
+      "formula": "count(120hz_ltpo == True) / count(non_null)",
+      "unit": "count_ratio",
+      "denominator": 3,
+      "input_records": [
+        {
+          "sku_name": "Xiaomi 15",
+          "value": true,
+          "evidence_id": "src_001"
+        },
+        {
+          "sku_name": "OPPO Find X8",
+          "value": true,
+          "evidence_id": "src_004"
+        },
+        {
+          "sku_name": "vivo X200",
+          "value": true,
+          "evidence_id": "src_007"
+        }
+      ],
+      "result": "3/3",
+      "script_source": null,
+      "script_exit_code": null,
+      "attribution_note": "仅代表本次入选 3 款有效样本内统计，不代表全行业普及率。",
+      "canonical_statement": "本次对比的 3 款有效样本中有 3 款支持 120hz_ltpo"
+    },
+    {
+      "worksheet_id": "ws_price_diff",
+      "metric_name": "sku_price_diff_cny",
+      "comparable_conditions": {
+        "region": "CN",
+        "channel": "official_store",
+        "price_type": "launch",
+        "date": "2026-11-01"
+      },
+      "formula": "OPPO Find X8.price_cny - Xiaomi 15.price_cny",
+      "unit": "CNY",
+      "denominator": null,
+      "input_records": [
+        {
+          "sku_name": "Xiaomi 15",
+          "field": "price_cny",
+          "value": 4499.0,
+          "ram_gb": 12,
+          "storage_gb": 256,
+          "evidence_id": "src_002"
+        },
+        {
+          "sku_name": "OPPO Find X8",
+          "field": "price_cny",
+          "value": 4199.0,
+          "ram_gb": 12,
+          "storage_gb": 256,
+          "evidence_id": "src_005"
+        }
+      ],
+      "result": -300,
+      "script_source": "import json\ndiff = 4199.0 - 4499.0\nassert diff == -300\nprint(json.dumps({'diff': diff}))\n",
+      "script_exit_code": 0,
+      "attribution_note": null,
+      "canonical_statement": "版本总价差为 -300 元"
+    },
+    {
+      "worksheet_id": "ws_voc_rate",
+      "metric_name": "voc_mention_rate_高刷重负载发热掉帧",
+      "comparable_conditions": {
+        "platform": "all_platforms",
+        "window": "已采集样本窗（未限定日期）",
+        "dedup_rule": "sku_name + author_id(optional) + normalized_text",
+        "sku_scope": "Xiaomi 15,OPPO Find X8,vivo X200",
+        "published_after": "",
+        "published_before": ""
+      },
+      "formula": "(3 / 10) * 100",
+      "unit": "%",
+      "denominator": 10,
+      "input_records": [
+        {
+          "topic": "高刷重负载发热掉帧",
+          "matched_count": 3,
+          "evidence_ids": [
+            "src_003",
+            "src_006"
+          ]
+        }
+      ],
+      "result": 30.0,
+      "script_source": null,
+      "script_exit_code": null,
+      "attribution_note": "基于 all_platforms (已采集样本窗（未限定日期）) 去重后有效样本分母 10 条计算。",
+      "canonical_statement": "高刷重负载发热掉帧 提及率为 30.0%（3/10）"
+    }
+  ],
+  "snapshots": {
+    "src_001": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_001<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_001 | URL: https://www.mi.com/xiaomi-15/specs | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: 705f27c207571ac9...<\/div><main data-specaudit-content='true'><article><h1>小米官方 Xiaomi 15 技术规格书<\/h1><p>Xiaomi 15 官方规格参数页（www.mi.com）：12GB+256GB 官方首发价 4499 元，6.36 英寸 120Hz LTPO 直屏，5400mAh 电池，90W快充。<\/p><p>处理器：骁龙 8 至尊版移动平台（3nm 工艺），徕卡 Summilux 三摄（50MP 主摄 + 50MP 长焦 + 50MP 超广角）。<\/p><\/article><\/main><\/body><\/html>",
+    "src_002": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_002<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_002 | URL: https://item.jd.com/100120150001.html | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: b96145e62a280271...<\/div><main data-specaudit-content='true'><article><h1>京东自营 Xiaomi 15 12GB+256GB 官方首发定价页<\/h1><p>【京东自营】Xiaomi 15 12GB+256GB 官方标配 首发价 4499 元（官方同口径首发价）。<\/p><p>保障说明：官方正品含税，上市首月官方指导价口径。<\/p><\/article><\/main><\/body><\/html>",
+    "src_003": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_003<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_003 | URL: https://www.ithome.com/0/806/150.htm | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: 0067d24009242780...<\/div><main data-specaudit-content='true'><article><h1>IT之家 &amp; 京东首月已购用户实测体验汇总：Xiaomi 15<\/h1><p>Xiaomi 15 120Hz LTPO 重负载游戏实测出现发热与轻微掉帧，日常续航稳定。<\/p><p>小直屏手感非常好，120Hz LTPO 滑动很跟手，但连续高画质原神重负载 40 分钟后边框温度明显偏高，偶发掉帧。<\/p><p>5400mAh 日常通勤一天完全够用，日常流畅温控好，没有明显短板。<\/p><\/article><\/main><\/body><\/html>",
+    "src_004": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_004<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_004 | URL: https://www.oppo.com/cn/smartphones/series-find-x/find-x8/specs/ | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: beeb47a65e17f090...<\/div><main data-specaudit-content='true'><article><h1>OPPO 官方 Find X8 规格参数<\/h1><p>OPPO Find X8 官方技术规格（www.oppo.com）：12GB+256GB 官方首发价 4199 元，6.59 英寸 120Hz LTPO 直屏，5630mAh 冰川电池，80W快充。<\/p><p>处理器：天玑 9400 旗舰芯片，哈苏全焦段三摄（含 3 倍潜望长焦）。<\/p><\/article><\/main><\/body><\/html>",
+    "src_005": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_005<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_005 | URL: https://item.jd.com/100120880002.html | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: 9bc84ce951a161a9...<\/div><main data-specaudit-content='true'><article><h1>京东自营 OPPO Find X8 12GB+256GB 官方首发价页<\/h1><p>【京东自营】OPPO Find X8 12GB+256GB 星野黑 首发价 4199 元（官方同口径首发价）。<\/p><p>保障说明：上市首月官方首发指导价。<\/p><\/article><\/main><\/body><\/html>",
+    "src_006": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_006<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_006 | URL: https://www.notebookcheck.net/OPPO-Find-X8-Review.912008.0.html | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: ebd6a17d42fd4e31...<\/div><main data-specaudit-content='true'><article><h1>Notebookcheck &amp; 京东首月口碑样本：OPPO Find X8<\/h1><p>OPPO Find X8 120Hz LTPO 屏幕与日常续航均衡，重负载游戏与高亮度录像持续输出阶段存在降频与轻度掉帧。<\/p><p>天玑9400 温控好，重负载场景稳帧表现尚可但温度偏高。<\/p><\/article><\/main><\/body><\/html>",
+    "src_007": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_007<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_007 | URL: https://www.vivo.com.cn/vivo/x200/params | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: 99b724fc93e81f10...<\/div><main data-specaudit-content='true'><article><h1>vivo 官方 X200 参数配置页<\/h1><p>vivo X200 官方参数配置（www.vivo.com.cn）：12GB+256GB 官方首发价 4299 元，6.67 英寸 120Hz LTPO 微四曲屏，5800mAh 蓝海电池，90W快充。<\/p><p>处理器：天玑 9400 旗舰平台，蔡司 T* 镀膜三摄 + 蔡司超级长焦。<\/p><\/article><\/main><\/body><\/html>",
+    "src_008": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_008<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_008 | URL: https://item.jd.com/100120200003.html | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: 0ee9e9a86fef3698...<\/div><main data-specaudit-content='true'><article><h1>京东自营 vivo X200 12GB+256GB 官方首发价页<\/h1><p>【京东自营】vivo X200 12GB+256GB 辰夜黑 首发价 4299 元（官方同口径首发价）。<\/p><p>保障说明：上市首月官方首发指导价。<\/p><\/article><\/main><\/body><\/html>",
+    "src_009": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_009<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit 溯源快照<\/strong> | ID: src_009 | URL: https://www.gsmarena.com/vivo_x200-review-2765.php | 抓取时间: 2026-12-04T08:26:26Z | SHA-256: f820d91fcabf5aeb...<\/div><main data-specaudit-content='true'><article><h1>GSMArena &amp; 京东首月用户反馈：vivo X200<\/h1><p>vivo X200 120Hz LTPO 屏幕与 5800mAh 大电池表现突出，游戏重负载下整体不烫且帧率稳定。<\/p><p>日常流畅度和拍照体验都在线，长焦清晰，未配备无线充电为主要配置取舍。<\/p><\/article><\/main><\/body><\/html>"
+  },
+  "audit_trail": {
+    "run_id": "demo_public_001",
+    "plan_version": 1,
+    "report_version": 1,
+    "report_content_sha256": "64af1c6ab70391beaaaf0c7b932faab0efcc065afe1359eced2442246be0e321",
+    "export_mode": "external_demo",
+    "reviewer_name": "auto_closed_loop",
+    "reviewed_at": "2026-12-04T08:26:28Z",
+    "claim_decisions": [
+      {
+        "claim_id": "claim_001",
+        "claim_version": 1,
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified"
+      },
+      {
+        "claim_id": "claim_002",
+        "claim_version": 1,
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified"
+      },
+      {
+        "claim_id": "claim_003",
+        "claim_version": 1,
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified"
+      },
+      {
+        "claim_id": "claim_004",
+        "claim_version": 1,
+        "human_review": "approved",
+        "reviewer_comment": "auto closed-loop verified"
+      }
+    ],
+    "audit_note": "普通离线审阅记录用于过程追溯；如需身份认证或防抵赖数字签名，须另接入服务端认证与签名体系。"
+  }
+}</script>
+  <script>
+    (function () {
+      "use strict";
+      const data = JSON.parse(document.getElementById("specaudit-payload").textContent || "{}");
+      const claims = Array.isArray(data.claims) ? data.claims : [];
+      const recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
+      const worksheets = Array.isArray(data.worksheets) ? data.worksheets : [];
+      const specMatrix = Array.isArray(data.spec_matrix) ? data.spec_matrix : [];
+      const evidenceMeta = data.evidence_meta || {};
+      const snapshots = data.snapshots || {};
+      const wsById = {};
+      worksheets.forEach((ws) => {
+        if (ws && ws.worksheet_id) wsById[ws.worksheet_id] = ws;
+      });
+
+      const taxonomyTags = ["证据不足", "口径冲突", "原文不符"];
+      const reviewState = {
+        claims: {},
+        selectedClaimId: claims[0] ? claims[0].claim_id : null,
+        activeSourceId: null,
+        activeQuote: "",
+        filter: "all",
+        nav: "claims"
+      };
+
+      const existingReviews = {};
+      if (data.audit_trail && Array.isArray(data.audit_trail.claim_decisions)) {
+        data.audit_trail.claim_decisions.forEach((r) => {
+          existingReviews[r.claim_id] = r;
+        });
+      } else if (data.audit_trail && Array.isArray(data.audit_trail.claim_reviews)) {
+        data.audit_trail.claim_reviews.forEach((r) => {
+          existingReviews[r.claim_id] = r;
+        });
+      }
+
+      claims.forEach((c) => {
+        const prev = existingReviews[c.claim_id];
+        const ver = c.verification || {};
+        const fallbackDecision = ver.human_review || c.review_status || "pending";
+        const initialDecision = prev ? (prev.human_review || prev.decision || fallbackDecision) : fallbackDecision;
+        const initialComment = prev ? (prev.reviewer_comment || prev.comment || "") : (ver.reviewer_comment || "");
+        reviewState.claims[c.claim_id] = {
+          claim_id: c.claim_id,
+          claim_version: Number(c.claim_version || 1),
+          statement: c.statement,
+          decision: ["approved", "rejected", "revision_requested"].includes(initialDecision) ? initialDecision : "pending",
+          comment: initialComment,
+          taxonomy: prev && prev.taxonomy ? prev.taxonomy : ""
+        };
+      });
+
+      function escapeHtml(str) {
+        return String(str == null ? "" : str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function computePublishable() {
+        if (!claims.length) return false;
+        return claims.every((c) => {
+          const st = reviewState.claims[c.claim_id];
+          const ver = c.verification || {};
+          return st && st.decision === "approved" && (ver.source_exists && ver.quote_exact_match) && ver.semantic_support;
+        });
+      }
+
+      function buildCurrentAuditTrail() {
+        const claimDecisions = claims.map((c) => {
+          const st = reviewState.claims[c.claim_id] || {};
+          const comment = [st.taxonomy ? `[${st.taxonomy}]` : "", st.comment || ""].filter(Boolean).join(" ").trim();
+          return {
+            claim_id: c.claim_id,
+            claim_version: Number(c.claim_version || 1),
+            human_review: st.decision || "pending",
+            reviewer_comment: comment
+          };
+        });
+        return {
+          run_id: data.run_id || "",
+          plan_version: Number(data.plan_version || 1),
+          report_version: Number(data.report_version || 1),
+          report_content_sha256: data.report_content_sha256 || "",
+          export_mode: data.export_mode || "internal_review",
+          reviewer_name: "offline_reviewer",
+          reviewed_at: new Date().toISOString(),
+          claim_decisions: claimDecisions,
+          audit_note: "普通离线审阅记录用于过程追溯；如需身份认证或防抵赖数字签名，须另接入服务端认证与签名体系。"
+        };
+      }
+
+      function renderHeaderAndMeta() {
+        const brief = data.brief || {};
+        const titleParts = [brief.our_product, brief.scenario, brief.target_market].filter(Boolean);
+        document.getElementById("header-run-subtitle").textContent = titleParts.join(" · ") || (data.run_id || "");
+        document.getElementById("header-mode-badge").textContent = `${data.export_mode || "internal_review"} · v${data.report_version || 1}`;
+        document.getElementById("rail-run-id").textContent = `run_id: ${data.run_id || "—"}`;
+        document.getElementById("rail-versions").textContent = `Plan v${data.plan_version || 1} · Report v${data.report_version || 1}`;
+        document.getElementById("rail-sha").textContent = `sha256: ${(data.report_content_sha256 || "").slice(0, 14) || "—"}`;
+        document.getElementById("nav-claims-count").textContent = String(claims.length);
+        document.getElementById("nav-matrix-count").textContent = String(specMatrix.length);
+        document.getElementById("nav-ws-count").textContent = String(worksheets.length);
+
+        const pill = document.getElementById("header-status-pill");
+        const approvedCount = claims.filter((c) => reviewState.claims[c.claim_id]?.decision === "approved").length;
+        const rejectedCount = claims.filter((c) => reviewState.claims[c.claim_id]?.decision === "rejected").length;
+        const revCount = claims.filter((c) => reviewState.claims[c.claim_id]?.decision === "revision_requested").length;
+        const pendingCount = claims.length - approvedCount - rejectedCount - revCount;
+
+        document.getElementById("f-all").textContent = String(claims.length);
+        document.getElementById("f-pending").textContent = String(pendingCount);
+        document.getElementById("f-approved").textContent = String(approvedCount);
+        document.getElementById("f-issues").textContent = String(rejectedCount + revCount);
+
+        if (computePublishable()) {
+          pill.className = "status-pill approved";
+          pill.textContent = "已达标可发布";
+        } else if (rejectedCount > 0 || revCount > 0) {
+          pill.className = "status-pill rejected";
+          pill.textContent = "需退回或复核";
+        } else {
+          pill.className = "status-pill pending";
+          pill.textContent = `待审阅 (${approvedCount}/${claims.length})`;
+        }
+        document.getElementById("footer-audit-summary").textContent =
+          `已批准 ${approvedCount}/${claims.length} 条结论 · 参数矩阵 ${specMatrix.length} 机型 · 核算底稿 ${worksheets.length} 项`;
+      }
+
+      function getFilteredClaims() {
+        return claims.filter((c) => {
+          const dec = reviewState.claims[c.claim_id]?.decision || "pending";
+          if (reviewState.filter === "pending") return dec === "pending";
+          if (reviewState.filter === "approved") return dec === "approved";
+          if (reviewState.filter === "issues") return dec === "rejected" || dec === "revision_requested";
+          return true;
+        });
+      }
+
+      function highlightInSnapshot(quoteText) {
+        const frame = document.getElementById("snapshot-frame");
+        if (!frame) return;
+        const doc = frame.contentDocument;
+        if (!doc || !doc.body) return;
+        const win = doc.defaultView;
+        if (win && win.CSS && win.CSS.highlights) {
+          win.CSS.highlights.clear();
+        }
+        doc.querySelectorAll("mark[data-specaudit-hl]").forEach((el) => {
+          el.replaceWith(doc.createTextNode(el.textContent || ""));
+        });
+        const needle = (quoteText || "").trim();
+        if (!needle) return;
+
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        let node;
+        let targetRange = null;
+        while ((node = walker.nextNode())) {
+          const idx = (node.nodeValue || "").indexOf(needle);
+          if (idx >= 0) {
+            const range = doc.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + needle.length);
+            targetRange = range;
+            break;
+          }
+        }
+        if (!targetRange) {
+          const compactNeedle = needle.replace(/\s+/g, "");
+          const walker2 = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+          let node2;
+          while ((node2 = walker2.nextNode())) {
+            const val = node2.nodeValue || "";
+            if (compactNeedle && val.replace(/\s+/g, "").includes(compactNeedle)) {
+              const range = doc.createRange();
+              range.selectNodeContents(node2);
+              targetRange = range;
+              break;
+            }
+          }
+        }
+        if (!targetRange) return;
+
+        try {
+          if (win && win.CSS && win.CSS.highlights && typeof win.Highlight === "function") {
+            win.CSS.highlights.set("specaudit-evidence", new win.Highlight(targetRange));
+            const styleId = "specaudit-hl-style";
+            if (!doc.getElementById(styleId)) {
+              const st = doc.createElement("style");
+              st.id = styleId;
+              st.textContent = "::highlight(specaudit-evidence){background-color:#FEF08A;color:#14243A;} mark[data-specaudit-hl]{background:#FEF08A;color:#14243A;padding:1px 3px;border-radius:3px;}";
+              doc.head.appendChild(st);
+            }
+          } else {
+            const mark = doc.createElement("mark");
+            mark.setAttribute("data-specaudit-hl", "true");
+            mark.style.cssText = "background:#FEF08A;color:#14243A;padding:1px 3px;border-radius:3px;";
+            targetRange.surroundContents(mark);
+          }
+          const el = targetRange.startContainer.parentElement;
+          if (el && el.scrollIntoView) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        } catch (_err) {
+          // Cross-element range fallback
+        }
+      }
+
+      function openSourceSnapshot(sourceId, quoteText) {
+        if (!sourceId) return;
+        reviewState.activeSourceId = sourceId;
+        reviewState.activeQuote = quoteText || "";
+        const meta = evidenceMeta[sourceId] || {};
+        document.getElementById("active-source-badge").textContent = sourceId;
+        const domainParts = [
+          meta.domain || "离线快照",
+          meta.sku_name ? `对象: ${meta.sku_name}` : "",
+          meta.captured_at ? `采集: ${String(meta.captured_at).slice(0, 10)}` : ""
+        ].filter(Boolean);
+        document.getElementById("snapshot-domain-line").textContent = domainParts.join(" · ");
+
+        const link = document.getElementById("snapshot-origin-link");
+        if (meta.original_url && /^https?:\/\//i.test(meta.original_url)) {
+          link.href = meta.original_url;
+          link.classList.remove("hidden");
+        } else {
+          link.classList.add("hidden");
+        }
+
+        document.getElementById("quote-preview-text").textContent =
+          quoteText ? `“${quoteText}”` : "已加载对应信源快照（当前未指定逐字引文）。";
+
+        const frame = document.getElementById("snapshot-frame");
+        const html = snapshots[sourceId] || `<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#475569;"><p>未找到信源 ${escapeHtml(sourceId)} 的本地快照正文。</p></body></html>`;
+        frame.onload = function () {
+          highlightInSnapshot(quoteText);
+        };
+        frame.srcdoc = html;
+        renderClaims();
+      }
+
+      function refreshRecommendations() {
+        const box = document.getElementById("recommendations-box");
+        if (!recommendations.length) {
+          box.innerHTML = `<div class="card-sub">当前报告无行动建议。</div>`;
+          return;
+        }
+        const allValid = computePublishable();
+        box.innerHTML = recommendations.map((rec) => {
+          const deps = Array.isArray(rec.based_on_claim_ids) ? rec.based_on_claim_ids : [];
+          const blockedBy = deps.filter((cid) => reviewState.claims[cid]?.decision !== "approved");
+          const isBlocked = blockedBy.length > 0 || !allValid;
+          return `
+            <div class="rec-item ${isBlocked ? "blocked" : ""}">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                <strong class="mono" style="font-size:11px;color:var(--ink-2);">${escapeHtml(rec.rec_id || "rec")}</strong>
+                <span class="badge ${isBlocked ? "warn" : "ok"}">${isBlocked ? "已门禁降级（待前置批准）" : "可随报告发布"}</span>
+              </div>
+              <div style="font-size:13px;color:var(--ink);">${escapeHtml(rec.text || "")}</div>
+              <div class="card-sub" style="margin-top:4px;">
+                依赖结论：${deps.length ? deps.map(escapeHtml).join(", ") : "全局"}
+                ${blockedBy.length ? ` · 阻塞项：${blockedBy.map(escapeHtml).join(", ")}` : ""}
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      function renderClaims() {
+        const container = document.getElementById("claims-list");
+        const visible = getFilteredClaims();
+        if (!visible.length) {
+          container.innerHTML = `<div class="card"><div class="card-bd card-sub">当前筛选条件下暂无结论条目。</div></div>`;
+          refreshRecommendations();
+          renderHeaderAndMeta();
+          return;
+        }
+
+        container.innerHTML = visible.map((c) => {
+          const st = reviewState.claims[c.claim_id] || { decision: "pending", comment: "", taxonomy: "" };
+          const ver = c.verification || {};
+          const level = String(c.confidence_level || "L3").toUpperCase();
+          const levelCls = level === "L1" ? "l1" : level === "L2" ? "l2" : "l3";
+          const levelLabel = (level === "L1" || level === "L2") ? `${level} 已核实` : "L3 待审阅";
+          const exactOk = Boolean(ver.source_exists && ver.quote_exact_match);
+          const semOk = Boolean(ver.semantic_support);
+          const bindings = Array.isArray(c.source_bindings) ? c.source_bindings : [];
+          const ws = c.worksheet_id ? wsById[c.worksheet_id] : null;
+          const isSelected = reviewState.selectedClaimId === c.claim_id;
+          const needsIssueReason = st.decision === "revision_requested" || st.decision === "rejected";
+
+          return `
+            <article class="claim-card ${isSelected ? "selected" : ""}" data-claim-id="${escapeHtml(c.claim_id)}">
+              <div class="claim-top">
+                <span class="claim-id mono">${escapeHtml(c.claim_id)} · ${escapeHtml(c.claim_type || "fact")}</span>
+                <div class="badges">
+                  <span class="badge ${levelCls}">${escapeHtml(levelLabel)}</span>
+                  <span class="badge ${exactOk ? "ok" : "warn"}">${exactOk ? "引文一致" : "待核对引文"}</span>
+                  <span class="badge ${semOk ? "ok" : "warn"}">${semOk ? "语义支持" : "语义待复核"}</span>
+                </div>
+              </div>
+
+              <div class="claim-stmt">${escapeHtml(c.statement || "")}</div>
+
+              <div class="src-chips">
+                ${bindings.map((b) => {
+                  const sid = b.source_id || "";
+                  const domain = (evidenceMeta[sid] && evidenceMeta[sid].domain) ? ` · ${evidenceMeta[sid].domain}` : "";
+                  const isAct = reviewState.activeSourceId === sid;
+                  return `<button type="button" class="src-chip ${isAct ? "active" : ""}" data-src="${escapeHtml(sid)}" data-quote="${escapeHtml(b.exact_quote || "")}" title="${escapeHtml(b.exact_quote || "查看快照")}">
+                    <span class="mono">${escapeHtml(sid)}</span><span>${escapeHtml(domain)}</span>
+                  </button>`;
+                }).join("")}
+              </div>
+
+              ${ws ? `
+                <div class="ws-box" data-ws-box="${escapeHtml(ws.worksheet_id)}">
+                  <button type="button" class="ws-summary">
+                    <span>核算底稿 · ${escapeHtml(ws.metric_name || ws.worksheet_id)}：<span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></span>
+                    <span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(ws.formula || "")} ▾</span>
+                  </button>
+                  <div class="ws-detail">
+                    <div><strong>口径结论：</strong>${escapeHtml(ws.canonical_statement || "—")}</div>
+                    <div style="margin-top:4px;"><strong>输入样本：</strong><span class="mono tabular">${escapeHtml(JSON.stringify(ws.input_records || []))}</span></div>
+                    ${ws.script_source ? `<pre class="ws-pre mono">${escapeHtml(ws.script_source)}</pre>` : ""}
+                  </div>
+                </div>
+              ` : ""}
+
+              <div class="claim-checks">
+                <div class="action-btns">
+                  <button type="button" class="btn-sm btn-approve ${st.decision === "approved" ? "active" : ""}" data-act="approved">批准</button>
+                  <button type="button" class="btn-sm btn-revision ${st.decision === "revision_requested" ? "active" : ""}" data-act="revision_requested">退回修改</button>
+                  <button type="button" class="btn-sm btn-reject ${st.decision === "rejected" ? "active" : ""}" data-act="rejected">驳回</button>
+                </div>
+                <span class="card-sub">状态：<strong>${st.decision === "approved" ? "已批准" : st.decision === "revision_requested" ? "退回修改" : st.decision === "rejected" ? "已驳回" : "待审阅"}</strong></span>
+              </div>
+
+              ${needsIssueReason ? `
+                <div class="taxonomy-row">
+                  <span class="card-sub">问题归因：</span>
+                  ${taxonomyTags.map((tag) => `<button type="button" class="tax-chip ${st.taxonomy === tag ? "active" : ""}" data-tax="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join("")}
+                </div>
+              ` : ""}
+
+              <input type="text" class="comment-input" data-comment-id="${escapeHtml(c.claim_id)}" value="${escapeHtml(st.comment || "")}" placeholder="填写审阅批注或退回说明（将写入 audit_trail.json）">
+            </article>
+          `;
+        }).join("");
+
+        container.querySelectorAll(".claim-card").forEach((card) => {
+          const cid = card.getAttribute("data-claim-id");
+          card.addEventListener("click", (e) => {
+            if (e.target.closest("button, input")) return;
+            reviewState.selectedClaimId = cid;
+            const c = claims.find((item) => item.claim_id === cid);
+            if (c && c.source_bindings && c.source_bindings[0]) {
+              openSourceSnapshot(c.source_bindings[0].source_id, c.source_bindings[0].exact_quote || "");
+            } else {
+              renderClaims();
+            }
+          });
+
+          card.querySelectorAll(".src-chip").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              reviewState.selectedClaimId = cid;
+              openSourceSnapshot(btn.getAttribute("data-src"), btn.getAttribute("data-quote") || "");
+            });
+          });
+
+          card.querySelectorAll(".ws-summary").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              btn.closest(".ws-box").classList.toggle("open");
+            });
+          });
+
+          card.querySelectorAll("[data-act]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const act = btn.getAttribute("data-act");
+              reviewState.claims[cid].decision = act;
+              renderClaims();
+            });
+          });
+
+          card.querySelectorAll("[data-tax]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const tag = btn.getAttribute("data-tax");
+              reviewState.claims[cid].taxonomy = (reviewState.claims[cid].taxonomy === tag) ? "" : tag;
+              renderClaims();
+            });
+          });
+
+          const input = card.querySelector(".comment-input");
+          if (input) {
+            input.addEventListener("input", () => {
+              reviewState.claims[cid].comment = input.value;
+            });
+          }
+        });
+
+        refreshRecommendations();
+        renderHeaderAndMeta();
+      }
+
+      function renderMatrix() {
+        const box = document.getElementById("matrix-table-box");
+        if (!specMatrix.length) {
+          box.innerHTML = `<div class="card-sub">暂无规格矩阵数据。</div>`;
+          return;
+        }
+        box.innerHTML = `
+          <table class="matrix">
+            <thead>
+              <tr>
+                <th>机型</th>
+                <th>角色</th>
+                <th>起售价 (CNY)</th>
+                <th>内存 / 存储</th>
+                <th>屏幕 / LTPO</th>
+                <th>电池 / 快充</th>
+                <th>溯源信源</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${specMatrix.map((row) => `
+                <tr>
+                  <td><strong>${escapeHtml(row.sku_name || "—")}</strong></td>
+                  <td>${escapeHtml(row.role || "—")}</td>
+                  <td class="tabular">¥${escapeHtml(row.price_cny != null ? row.price_cny : "—")}</td>
+                  <td class="tabular">${escapeHtml(row.ram_gb || "—")}GB / ${escapeHtml(row.storage_gb || "—")}GB</td>
+                  <td class="tabular">${escapeHtml(row.display_refresh_hz || "—")}Hz · ${row.supports_ltpo ? "支持 LTPO" : "非 LTPO"}</td>
+                  <td class="tabular">${escapeHtml(row.battery_mah || "—")}mAh / ${escapeHtml(row.charging_w || "—")}W</td>
+                  <td>
+                    <button type="button" class="src-chip matrix-src" data-src="${escapeHtml(row.evidence_id || "")}">
+                      <span class="mono">${escapeHtml(row.evidence_id || "—")}</span>
+                    </button>
+                  </td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+        box.querySelectorAll(".matrix-src").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            openSourceSnapshot(btn.getAttribute("data-src"), "");
+          });
+        });
+      }
+
+      function renderNarrative() {
+        const brief = data.brief || {};
+        const sec = data.report_sections || {};
+        const bi = sec.business_impact || {};
+        const gaps = Array.isArray(data.analysis_gaps) ? data.analysis_gaps : [];
+        const items = [
+          { k: "1. 研究背景与核心决策", v: brief.core_decision || sec.executive_summary || "—" },
+          { k: "2. 业务场景聚焦", v: bi.scenario_focus || brief.scenario || "—" },
+          { k: "3. 选品范围", v: Array.isArray(sec.comparison_set) ? sec.comparison_set.join(" · ") : (brief.our_product || "—") },
+          { k: "4. 核心摘要", v: sec.executive_summary || "—" },
+          { k: "5. 待核查缺口与风险提示", v: gaps.length ? gaps.join("；") : "当前未发现显著数据缺口。" }
+        ];
+        const html = `<div class="narrative-grid">${items.map((it) => `
+          <div class="narrative-item">
+            <div class="narrative-k">${escapeHtml(it.k)}</div>
+            <div style="color:var(--ink-2);">${escapeHtml(it.v)}</div>
+          </div>
+        `).join("")}</div>`;
+        document.getElementById("scenario-chip").textContent = brief.scenario || "通用研究";
+        document.getElementById("narrative-mode-hint").textContent = `${data.export_mode || "internal_review"} · ${brief.target_market || "默认市场"}`;
+        document.getElementById("narrative-preview").innerHTML = html;
+        document.getElementById("narrative-full").innerHTML = html;
+
+        const wsBox = document.getElementById("worksheets-full");
+        if (!worksheets.length) {
+          wsBox.innerHTML = `<div class="card-sub">暂无核算底稿。</div>`;
+        } else {
+          wsBox.innerHTML = worksheets.map((ws) => `
+            <div class="narrative-item" style="margin-bottom:8px;">
+              <div class="narrative-k">${escapeHtml(ws.metric_name || ws.worksheet_id)} · <span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></div>
+              <div class="mono" style="font-size:11px;color:var(--muted);">公式：${escapeHtml(ws.formula || "—")}</div>
+              <div style="margin-top:4px;">${escapeHtml(ws.canonical_statement || "—")}</div>
+            </div>
+          `).join("");
+        }
+      }
+
+      function switchNav(navName) {
+        reviewState.nav = navName;
+        document.querySelectorAll(".rail-nav-btn").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-nav") === navName);
+        });
+        document.getElementById("view-claims").classList.toggle("hidden", navName !== "claims");
+        document.getElementById("view-matrix").classList.toggle("hidden", navName !== "matrix");
+        document.getElementById("view-narrative").classList.toggle("hidden", navName !== "narrative");
+      }
+
+      function downloadBase64File(b64, filename, mime) {
+        if (!b64) return false;
+        const raw = atob(b64);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+        const blob = new Blob([bytes], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        return true;
+      }
+
+      function downloadTextFile(text, filename, mime) {
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      // Wire Navigation & Toolbar
+      document.getElementById("rail-toggle-btn").addEventListener("click", () => {
+        document.body.classList.toggle("rail-collapsed");
+      });
+      document.querySelectorAll(".rail-nav-btn").forEach((btn) => {
+        btn.addEventListener("click", () => switchNav(btn.getAttribute("data-nav")));
+      });
+      document.querySelectorAll("#claim-filters .filter-pill").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          reviewState.filter = btn.getAttribute("data-filter");
+          document.querySelectorAll("#claim-filters .filter-pill").forEach((p) => p.classList.toggle("active", p === btn));
+          renderClaims();
+        });
+      });
+
+      // Wire Export Footer (2-button layout + Report dropdown)
+      const menu = document.getElementById("export-menu");
+      document.getElementById("export-report-toggle").addEventListener("click", (e) => {
+        e.stopPropagation();
+        menu.classList.toggle("open");
+      });
+      document.addEventListener("click", () => menu.classList.remove("open"));
+
+      document.getElementById("export-xlsx-btn").addEventListener("click", () => {
+        const dl = data.office_downloads || {};
+        if (dl.xlsx_b64) {
+          downloadBase64File(
+            dl.xlsx_b64,
+            dl.xlsx_filename || `SpecAudit_worksheets_${data.run_id || "draft"}.xlsx`,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          );
+          return;
+        }
+        const rows = ["claim_id,statement,decision,sources"].concat(
+          claims.map((c) => {
+            const st = reviewState.claims[c.claim_id] || {};
+            const srcs = (c.source_bindings || []).map((b) => b.source_id).join("|");
+            return `"${(c.claim_id || "").replace(/"/g, '""')}","${(c.statement || "").replace(/"/g, '""')}","${st.decision || "pending"}","${srcs}"`;
+          })
+        );
+        downloadTextFile("\uFEFF" + rows.join("\n"), `SpecAudit_worksheets_${data.run_id || "draft"}.csv`, "text/csv;charset=utf-8");
+      });
+
+      document.getElementById("export-docx-btn").addEventListener("click", () => {
+        menu.classList.remove("open");
+        const dl = data.office_downloads || {};
+        if (dl.docx_b64) {
+          downloadBase64File(
+            dl.docx_b64,
+            dl.docx_filename || `SpecAudit_report_${data.run_id || "draft"}.docx`,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          );
+          return;
+        }
+        window.print();
+      });
+
+      document.getElementById("export-pdf-btn").addEventListener("click", () => {
+        menu.classList.remove("open");
+        window.print();
+      });
+
+      document.getElementById("export-audit-trail-btn").addEventListener("click", () => {
+        menu.classList.remove("open");
+        const payload = buildCurrentAuditTrail();
+        downloadTextFile(
+          JSON.stringify(payload, null, 2),
+          `audit_trail_${data.run_id || "run"}_v${data.report_version || 1}.json`,
+          "application/json;charset=utf-8"
+        );
+      });
+
+      // Keyboard Shortcuts (j/k navigate claims, [ toggle rail)
+      document.addEventListener("keydown", (e) => {
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+        if (e.key === "[") {
+          document.body.classList.toggle("rail-collapsed");
+        } else if (e.key === "j" || e.key === "k") {
+          const visible = getFilteredClaims();
+          if (!visible.length) return;
+          const idx = visible.findIndex((c) => c.claim_id === reviewState.selectedClaimId);
+          const nextIdx = e.key === "j" ? Math.min(visible.length - 1, idx + 1) : Math.max(0, idx - 1);
+          const nextClaim = visible[nextIdx];
+          if (nextClaim) {
+            reviewState.selectedClaimId = nextClaim.claim_id;
+            const firstSrc = nextClaim.source_bindings && nextClaim.source_bindings[0];
+            if (firstSrc) {
+              openSourceSnapshot(firstSrc.source_id, firstSrc.exact_quote || "");
+            } else {
+              renderClaims();
+            }
+          }
+        }
+      });
+
+      window.__specAudit = { buildCurrentAuditTrail, refreshRecommendations, openSourceSnapshot };
+
+      renderClaims();
+      renderMatrix();
+      renderNarrative();
+      if (claims[0] && claims[0].source_bindings && claims[0].source_bindings[0]) {
+        openSourceSnapshot(claims[0].source_bindings[0].source_id, claims[0].source_bindings[0].exact_quote || "");
+      } else if (Object.keys(snapshots).length) {
+        const firstId = Object.keys(snapshots)[0];
+        openSourceSnapshot(firstId, "");
+      }
+    })();
+  </script>
+</body>
+</html>

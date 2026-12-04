@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "official_price_difference",
+      "task_id": "verify_price_v1",
+      "budget": {"max_tool_calls_per_subagent": 3},
+      "steps": [
+        {"script": "import json\nprint(json.dumps({'diff': 4499 - 3999}))", "returncode": 0, "stdout": "{\"diff\": 500}"}
+      ],
+      "expected": {
+        "succeeded": true, "stop_reason": "completed", "attempts": 1, "exit_code": 0,
+        "parsed_output": {"diff": 500},
+        "tool_scripts": ["worksheets/verify_price_v1_attempt_1.py"],
+        "feedback": [null],
+        "log_errors": []
+      }
+    },
+    {
+      "id": "price_difference_repaired_after_invalid_json",
+      "task_id": "verify_price_v2",
+      "budget": {"max_tool_calls_per_subagent": 3},
+      "steps": [
+        {"script": "print('{\"diff\":')", "returncode": 0, "stdout": "{\"diff\":"},
+        {"script": "import json\nprint(json.dumps({'diff': 4499 - 3999}))", "returncode": 0, "stdout": "{\"diff\": 500}"}
+      ],
+      "expected": {
+        "succeeded": true, "stop_reason": "completed", "attempts": 2, "exit_code": 0,
+        "parsed_output": {"diff": 500},
+        "tool_scripts": ["worksheets/verify_price_v2_attempt_1.py", "worksheets/verify_price_v2_attempt_2.py"],
+        "feedback": [null, "JSONDecodeError: tool stdout was not valid JSON"],
+        "log_errors": ["JSONDecodeError: tool stdout was not valid JSON"]
+      }
+    },
+    {
+      "id": "price_difference_degrades_at_budget",
+      "task_id": "verify_price_v3",
+      "budget": {
+        "max_tool_calls_per_subagent": 2,
+        "max_consecutive_tool_errors": 3,
+        "max_repeat_same_error": 3
+      },
+      "steps": [
+        {"script": "raise ValueError('price was missing')", "returncode": 1, "stderr": "ValueError: price was missing"},
+        {"script": "raise ValueError('price unit was missing')", "returncode": 1, "stderr": "ValueError: price unit was missing"}
+      ],
+      "expected": {
+        "succeeded": false, "stop_reason": "max_tool_calls_per_subagent", "attempts": 2, "exit_code": 1,
+        "parsed_output": null,
+        "tool_scripts": ["worksheets/verify_price_v3_attempt_1.py", "worksheets/verify_price_v3_attempt_2.py"],
+        "feedback": [null, "ValueError: price was missing"],
+        "log_errors": ["ValueError: price was missing", "ValueError: price unit was missing"]
+      }
+    }
+  ]
+}

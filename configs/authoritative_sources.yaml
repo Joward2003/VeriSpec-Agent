@@ -1,0 +1,266 @@
+# SpecAudit-Agent 权威信源白名单与离线权威快照库
+version: "2.1"
+
+tiers:
+  tier_1_official:
+    description: "品牌官方网站规格参数与官方商城首发定价页"
+    trust_score: 1.0
+    domains:
+      - "mi.com"
+      - "www.mi.com"
+      - "miui.com"
+      - "oppo.com"
+      - "www.oppo.com"
+      - "vivo.com.cn"
+      - "www.vivo.com.cn"
+      - "apple.com"
+      - "www.apple.com"
+      - "apple.com.cn"
+      - "huawei.com"
+      - "consumer.huawei.com"
+      - "hihonor.com"
+      - "www.hihonor.com"
+      - "samsung.com"
+      - "oneplus.com"
+
+  tier_2_media_and_channel:
+    description: "主流权威电商渠道页与独立硬件评测媒体"
+    trust_score: 0.85
+    domains:
+      - "item.jd.com"
+      - "jd.com"
+      - "detail.tmall.com"
+      - "gsmarena.com"
+      - "www.gsmarena.com"
+      - "notebookcheck.net"
+      - "www.notebookcheck.net"
+      - "dxomark.com"
+      - "www.dxomark.com"
+      - "zol.com.cn"
+      - "detail.zol.com.cn"
+      - "pconline.com.cn"
+      - "ithome.com"
+      - "www.ithome.com"
+
+blocked_patterns:
+  - "baijiahao.baidu.com"
+  - "mbd.baidu.com"
+  - "sohu.com/a/"
+  - "163.com/dy/"
+  - "toutiao.com"
+  - "rumor"
+  - "leaks"
+
+# 当未配置线上搜索 API Key（TAVILY_API_KEY / SERPER_API_KEY）或处于离线演示模式时，
+# 从权威快照索引中选择匹配的官方/渠道/评测信源，仍然完整经过域名校验、沙箱采集与 L1/L2 审计。
+offline_authoritative_fixtures:
+  "Xiaomi 15":
+    - source_type: "spec"
+      title: "小米官方 Xiaomi 15 技术规格书"
+      url: "https://www.mi.com/xiaomi-15/specs"
+      domain: "www.mi.com"
+      published_at: "2024-10-29"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        Xiaomi 15 官方规格参数页（www.mi.com）：12GB+256GB 官方首发价 4499 元，6.36 英寸 120Hz LTPO 直屏，5400mAh 电池，90W快充。
+        处理器：骁龙 8 至尊版移动平台（3nm 工艺），徕卡 Summilux 三摄（50MP 主摄 + 50MP 长焦 + 50MP 超广角）。
+    - source_type: "price"
+      title: "京东自营 Xiaomi 15 12GB+256GB 官方首发定价页"
+      url: "https://item.jd.com/100120150001.html"
+      domain: "item.jd.com"
+      published_at: "2024-10-31"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        【京东自营】Xiaomi 15 12GB+256GB 官方标配 首发价 4499 元（官方同口径首发价）。
+        保障说明：官方正品含税，上市首月官方指导价口径。
+    - source_type: "review"
+      title: "IT之家 & 京东首月已购用户实测体验汇总：Xiaomi 15"
+      url: "https://www.ithome.com/0/806/150.htm"
+      domain: "www.ithome.com"
+      published_at: "2024-11-18"
+      channel: "jd_mall"
+      price_type: "launch"
+      voc_entries:
+        - sku_name: "Xiaomi 15"
+          platform: "jd_mall"
+          published_at: "2024-11-10"
+          user_quote: "小直屏手感非常好，120Hz LTPO 滑动很跟手，但连续高画质原神重负载 40 分钟后边框温度明显偏高，偶发掉帧。"
+          sentiment: "mixed"
+        - sku_name: "Xiaomi 15"
+          platform: "jd_mall"
+          published_at: "2024-11-15"
+          user_quote: "5400mAh 日常通勤一天完全够用，徕卡人像色彩很自然，系统动画流畅。"
+          sentiment: "positive"
+      snapshot_text: |
+        Xiaomi 15 120Hz LTPO 重负载游戏实测出现发热与轻微掉帧，日常续航稳定。
+        小直屏手感非常好，120Hz LTPO 滑动很跟手，但连续高画质原神重负载 40 分钟后边框温度明显偏高，偶发掉帧。
+        5400mAh 日常通勤一天完全够用，日常流畅温控好，没有明显短板。
+
+  "OPPO Find X8":
+    - source_type: "spec"
+      title: "OPPO 官方 Find X8 规格参数"
+      url: "https://www.oppo.com/cn/smartphones/series-find-x/find-x8/specs/"
+      domain: "www.oppo.com"
+      published_at: "2024-10-24"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        OPPO Find X8 官方技术规格（www.oppo.com）：12GB+256GB 官方首发价 4199 元，6.59 英寸 120Hz LTPO 直屏，5630mAh 冰川电池，80W快充。
+        处理器：天玑 9400 旗舰芯片，哈苏全焦段三摄（含 3 倍潜望长焦）。
+    - source_type: "price"
+      title: "京东自营 OPPO Find X8 12GB+256GB 官方首发价页"
+      url: "https://item.jd.com/100120880002.html"
+      domain: "item.jd.com"
+      published_at: "2024-10-30"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        【京东自营】OPPO Find X8 12GB+256GB 星野黑 首发价 4199 元（官方同口径首发价）。
+        保障说明：上市首月官方首发指导价。
+    - source_type: "review"
+      title: "Notebookcheck & 京东首月口碑样本：OPPO Find X8"
+      url: "https://www.notebookcheck.net/OPPO-Find-X8-Review.912008.0.html"
+      domain: "www.notebookcheck.net"
+      published_at: "2024-11-16"
+      channel: "jd_mall"
+      price_type: "launch"
+      voc_entries:
+        - sku_name: "OPPO Find X8"
+          platform: "jd_mall"
+          published_at: "2024-11-12"
+          user_quote: "天玑9400 功耗控制不错，无影抓拍很实用，但在长时间户外高亮度录像重负载下温控仍偏保守会略微掉帧。"
+          sentiment: "mixed"
+        - sku_name: "OPPO Find X8"
+          platform: "jd_mall"
+          published_at: "2024-11-20"
+          user_quote: "极窄直屏颜值很高，重量和厚度控制比上代轻薄，续航表现满意。"
+          sentiment: "positive"
+      snapshot_text: |
+        OPPO Find X8 120Hz LTPO 屏幕与日常续航均衡，重负载游戏与高亮度录像持续输出阶段存在降频与轻度掉帧。
+        天玑9400 温控好，重负载场景稳帧表现尚可但温度偏高。
+
+  "vivo X200":
+    - source_type: "spec"
+      title: "vivo 官方 X200 参数配置页"
+      url: "https://www.vivo.com.cn/vivo/x200/params"
+      domain: "www.vivo.com.cn"
+      published_at: "2024-10-14"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        vivo X200 官方参数配置（www.vivo.com.cn）：12GB+256GB 官方首发价 4299 元，6.67 英寸 120Hz LTPO 微四曲屏，5800mAh 蓝海电池，90W快充。
+        处理器：天玑 9400 旗舰平台，蔡司 T* 镀膜三摄 + 蔡司超级长焦。
+    - source_type: "price"
+      title: "京东自营 vivo X200 12GB+256GB 官方首发价页"
+      url: "https://item.jd.com/100120200003.html"
+      domain: "item.jd.com"
+      published_at: "2024-10-19"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        【京东自营】vivo X200 12GB+256GB 辰夜黑 首发价 4299 元（官方同口径首发价）。
+        保障说明：上市首月官方首发指导价。
+    - source_type: "review"
+      title: "GSMArena & 京东首月用户反馈：vivo X200"
+      url: "https://www.gsmarena.com/vivo_x200-review-2765.php"
+      domain: "www.gsmarena.com"
+      published_at: "2024-11-08"
+      channel: "jd_mall"
+      price_type: "launch"
+      voc_entries:
+        - sku_name: "vivo X200"
+          platform: "jd_mall"
+          published_at: "2024-11-05"
+          user_quote: "5800mAh 电池续航很顶，长焦拍演唱会清晰，不过缺失无线充电且短焦指纹在 4K 档稍显遗憾。"
+          sentiment: "mixed"
+        - sku_name: "vivo X200"
+          platform: "jd_mall"
+          published_at: "2024-11-11"
+          user_quote: "日常流畅度和拍照体验都在线，120Hz LTPO 游戏场景下表现稳定不烫。"
+          sentiment: "positive"
+      snapshot_text: |
+        vivo X200 120Hz LTPO 屏幕与 5800mAh 大电池表现突出，游戏重负载下整体不烫且帧率稳定。
+        日常流畅度和拍照体验都在线，长焦清晰，未配备无线充电为主要配置取舍。
+
+  "PhoneA":
+    - source_type: "spec"
+      title: "PhoneA 官方规格书"
+      url: "https://www.mi.com/phonea/specs"
+      domain: "www.mi.com"
+      published_at: "2025-10-01"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        PhoneA 官方技术规格书（www.mi.com）：12GB+256GB 官方首发价 3999 元，6.67 英寸 120Hz LTPO OLED 屏幕，5500mAh 电池，90W快充。
+    - source_type: "price"
+      title: "京东自营 PhoneA 官方首发价页"
+      url: "https://item.jd.com/100000000001.html"
+      domain: "item.jd.com"
+      published_at: "2025-10-05"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        京东自营 PhoneA 12GB+256GB 首发价 3999 元
+    - source_type: "review"
+      title: "京东首月评价样本：PhoneA"
+      url: "https://www.ithome.com/0/900/101.htm"
+      domain: "www.ithome.com"
+      published_at: "2025-10-20"
+      channel: "jd_mall"
+      price_type: "launch"
+      voc_entries:
+        - sku_name: "PhoneA"
+          platform: "jd_mall"
+          published_at: "2025-10-18"
+          user_quote: "120Hz LTPO 屏幕很流畅，不过重负载游戏场景 30 分钟后明显发热掉帧。"
+          sentiment: "mixed"
+        - sku_name: "PhoneA"
+          platform: "jd_mall"
+          published_at: "2025-10-22"
+          user_quote: "续航表现稳健，日常使用稳定不烫。"
+          sentiment: "positive"
+      snapshot_text: |
+        120Hz LTPO 屏幕很流畅，不过重负载游戏场景 30 分钟后明显发热掉帧。
+        续航表现稳健，日常使用稳定不烫。
+
+  "PhoneB":
+    - source_type: "spec"
+      title: "PhoneB 官方规格书"
+      url: "https://www.oppo.com/cn/phoneb/specs"
+      domain: "www.oppo.com"
+      published_at: "2025-10-02"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        PhoneB 官方技术规格书（www.oppo.com）：12GB+256GB 官方首发价 4499 元，6.74 英寸 120Hz LTPO AMOLED 屏幕，5600mAh 电池，80W快充。
+    - source_type: "price"
+      title: "京东自营 PhoneB 官方首发价页"
+      url: "https://item.jd.com/100000000002.html"
+      domain: "item.jd.com"
+      published_at: "2025-10-06"
+      channel: "official_store"
+      price_type: "launch"
+      snapshot_text: |
+        京东自营 PhoneB 12GB+256GB 首发价 4499 元
+    - source_type: "review"
+      title: "京东首月评价样本：PhoneB"
+      url: "https://www.ithome.com/0/900/102.htm"
+      domain: "www.ithome.com"
+      published_at: "2025-10-21"
+      channel: "jd_mall"
+      price_type: "launch"
+      voc_entries:
+        - sku_name: "PhoneB"
+          platform: "jd_mall"
+          published_at: "2025-10-19"
+          user_quote: "屏幕细腻且全天候续航稳定，重负载大型游戏帧率控制尚可但温控微温。"
+          sentiment: "mixed"
+        - sku_name: "PhoneB"
+          platform: "jd_mall"
+          published_at: "2025-10-23"
+          user_quote: "影像与手感都很均衡，没有明显短板。"
+          sentiment: "positive"
+      snapshot_text: |
+        PhoneB 120Hz LTPO 屏幕细腻且续航稳健，重负载大型游戏温控稳定不烫。

@@ -1,0 +1,2414 @@
+"""Interactive ThreadingHTTPServer workbench & clarification popup UI."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import uuid
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
+
+from langgraph.types import Command
+
+from core.db import RunDatabase
+from core.env import LocalIsolatedEnv, create_env_backend
+from core.graph import build_specaudit_graph, create_sqlite_checkpointer
+from core.llm import StructuredLLMClient
+from core.search import AuthoritativeSourceSearcher
+from core.synthesizer import SCENARIO_LABELS
+from workbench.office_exporter import export_report_docx, export_worksheets_xlsx
+from workbench.protocol_adapter import LangGraphProtocolAdapter
+
+_VERSION_RE = re.compile(r"_v(\d+)\.")
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+
+def _extract_version_num(path: Path) -> int:
+    m = _VERSION_RE.search(path.name)
+    return int(m.group(1)) if m else 0
+
+
+def _pick_latest_export(exports_dir: Path, patterns: Sequence[str]) -> Optional[Path]:
+    if not exports_dir.is_dir():
+        return None
+    for pat in patterns:
+        matches = list(exports_dir.glob(pat))
+        if matches:
+            return max(matches, key=lambda p: (_extract_version_num(p), p.stat().st_mtime))
+    return None
+
+_WEB_UI_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VeriSpec · AI 竞品调研与事实审计工作台</title>
+  <style>
+    :root {
+      --bg: #F4F6F9;
+      --surface: #FFFFFF;
+      --surface-soft: #F8FAFC;
+      --surface-tint: #EFF6FF;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --ink: #14243A;
+      --ink-2: #334155;
+      --muted: #64748B;
+      --cobalt: #2459C8;
+      --cobalt-hover: #1D4ED8;
+      --cyan: #38BDF8;
+      --cyan-soft: #E0F2FE;
+      --green: #15803D;
+      --green-bg: #ECFDF5;
+      --green-bd: #BBF7D0;
+      --amber: #B47B2B;
+      --amber-bg: #FFFBEB;
+      --amber-bd: #FDE68A;
+      --red: #B91C1C;
+      --red-bg: #FEF2F2;
+      --red-bd: #FECACA;
+      --rail-w: 224px;
+      --header-h: 56px;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    button { font: inherit; cursor: pointer; }
+    .hidden { display: none !important; }
+
+    /* Global Fixed Top Header (56px) */
+    .topbar {
+      height: var(--header-h);
+      flex: 0 0 var(--header-h);
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: 0 20px;
+      gap: 12px;
+      z-index: 25;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-lockup { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; flex-shrink: 0; }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1;
+    }
+    .brand-divider { width: 1px; height: 16px; background: var(--border-strong); flex-shrink: 0; }
+    .phase-label { font-size: 13px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+    .run-info {
+      font-size: 11px; color: var(--muted); white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; padding: 2px 8px;
+      border-radius: 999px; background: var(--surface-soft); border: 1px solid var(--border);
+    }
+
+    .stepper {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      border-radius: 999px; padding: 4px 12px;
+    }
+    .step-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 12px; color: var(--muted); font-weight: 500;
+      border: 0; background: transparent; padding: 2px 6px; border-radius: 999px;
+    }
+    .step-btn .dot {
+      width: 18px; height: 18px; border-radius: 50%;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    .step-btn.done { color: var(--green); }
+    .step-btn.done .dot { background: var(--green-bg); border-color: var(--green-bd); color: var(--green); }
+    .step-btn.active { color: var(--cobalt); font-weight: 700; background: var(--surface-tint); }
+    .step-btn.active .dot { background: var(--cobalt); border-color: var(--cobalt); color: #FFFFFF; }
+    .step-sep { color: var(--border-strong); font-size: 11px; }
+
+    .topbar-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+    .status-pill {
+      padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface-soft); color: var(--ink-2);
+    }
+    .status-pill.active { background: var(--surface-tint); border-color: #BFDBFE; color: var(--cobalt); }
+    .status-pill.warn { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+    .status-pill.ok { background: var(--green-bg); border-color: var(--green-bd); color: var(--green); }
+
+    /* Collapsible Left Rail + Main Shell */
+    .shell { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; }
+    .left-rail {
+      width: var(--rail-w); flex: 0 0 var(--rail-w);
+      background: var(--surface); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; justify-content: space-between;
+      transition: width 150ms ease, flex-basis 150ms ease;
+    }
+    body.rail-collapsed .left-rail { width: 64px; flex-basis: 64px; }
+    .rail-top { padding: 14px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .rail-hd { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 10px; }
+    .rail-brand-text { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: 0.05em; text-transform: uppercase; }
+    .rail-toggle {
+      width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--surface-soft); color: var(--ink-2);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .rail-toggle:hover { border-color: var(--cobalt); color: var(--cobalt); }
+    .nav-btn {
+      width: 100%; border: 1px solid transparent; background: transparent; color: var(--ink-2);
+      border-radius: 8px; padding: 9px 10px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      text-align: left; font-weight: 500; white-space: nowrap;
+    }
+    .nav-btn:hover { background: var(--surface-soft); }
+    .nav-btn.active { background: var(--surface-tint); border-color: #BFDBFE; color: var(--cobalt); font-weight: 700; }
+    .nav-left { display: inline-flex; align-items: center; gap: 9px; }
+    .nav-badge {
+      font-size: 11px; padding: 1px 7px; border-radius: 999px;
+      background: var(--surface-soft); border: 1px solid var(--border); color: var(--muted);
+    }
+    .nav-btn.active .nav-badge { background: var(--cobalt); border-color: var(--cobalt); color: #FFFFFF; }
+    .rail-resume-btn {
+      margin-top: 8px; width: 100%; padding: 7px 10px; border-radius: 8px;
+      border: 1px dashed #93C5FD; background: #F0F9FF; color: var(--cobalt);
+      font-size: 12px; font-weight: 600; text-align: left;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    body.rail-collapsed .rail-brand-text,
+    body.rail-collapsed .nav-label,
+    body.rail-collapsed .nav-badge,
+    body.rail-collapsed .rail-resume-btn,
+    body.rail-collapsed .rail-foot-detail { display: none; }
+    body.rail-collapsed .rail-hd { justify-content: center; }
+    body.rail-collapsed .nav-btn { justify-content: center; padding: 9px 6px; }
+    .rail-foot { padding: 12px 14px; border-top: 1px solid var(--border); background: var(--surface-soft); font-size: 11px; color: var(--muted); }
+
+    .main-area {
+      flex: 1 1 auto; min-width: 0; min-height: 0;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+
+    /* ==================== VIEW 1: FULL-BLEED HERO LANDING ==================== */
+    .hero-wrap {
+      flex: 1 1 auto; min-height: 0; width: 100%; height: 100%;
+      display: flex; flex-direction: column;
+      padding: 0;
+      background: #FFFFFF;
+      overflow: hidden;
+    }
+    .hero-card {
+      width: 100%; flex: 1 1 auto; min-height: 0;
+      background: linear-gradient(180deg, #F6FAFF 0%, #FFFFFF 46%, #FFFFFF 100%);
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .hero-body {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto;
+      padding: 24px 48px 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+    .hero-svg-box {
+      width: 100%; max-width: 600px;
+      display: flex; justify-content: center; margin-bottom: 10px;
+    }
+    .hero-img {
+      width: min(560px, 76%);
+      max-height: 280px;
+      height: auto;
+      object-fit: contain;
+      mix-blend-mode: multiply;
+      display: block;
+    }
+    .hero-eyebrow {
+      font-size: 12px; font-weight: 700; letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--cobalt); margin-bottom: 8px;
+    }
+    .hero-title {
+      margin: 0;
+      font-size: clamp(26px, 3.2vw, 38px);
+      font-weight: 800;
+      line-height: 1.16;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+      max-width: 720px;
+    }
+    .hero-sub {
+      margin: 10px 0 18px;
+      font-size: 14px;
+      color: var(--muted);
+      max-width: 640px;
+      line-height: 1.6;
+    }
+    .starter-pills {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+      max-width: 820px; margin-bottom: 4px;
+    }
+    .starter-pill {
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+      transition: all 120ms ease;
+    }
+    .starter-pill:hover {
+      border-color: var(--cobalt);
+      background: var(--surface-tint);
+      color: var(--cobalt);
+    }
+
+    /* Signature Bottom Prompt Bar */
+    .composer-dock {
+      flex: 0 0 auto;
+      border-top: 1px solid var(--border);
+      background: #FFFFFF;
+      padding: 14px 32px 18px;
+    }
+    .composer-bar-inner {
+      max-width: 920px;
+      width: 100%;
+      margin: 0 auto;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 6px 8px 6px 16px;
+      background: #FFFFFF;
+      box-shadow: 0 6px 20px rgba(20, 36, 58, 0.06);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .composer-input {
+      flex: 1 1 auto;
+      border: 0;
+      outline: none;
+      resize: none;
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 1.5;
+      color: var(--ink);
+      background: transparent;
+      min-height: 26px;
+      max-height: 110px;
+      padding: 6px 8px;
+    }
+    .composer-input::placeholder { color: #94A3B8; }
+    .wand-btn {
+      width: 44px; height: 44px; flex: 0 0 44px;
+      border-radius: 10px; border: 0;
+      background: var(--ink); color: #FFFFFF;
+      display: inline-flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 12px rgba(20, 36, 58, 0.18);
+      transition: background 120ms ease, transform 80ms ease;
+    }
+    .wand-btn:hover { background: var(--cobalt); transform: translateY(-1px); }
+
+    /* ==================== VIEW 2: CONVERSATIONAL CHAT FLOW ==================== */
+    .chat-shell {
+      flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+      background: var(--bg);
+    }
+    .chat-feed {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto;
+      padding: 22px 24px 28px;
+    }
+    .chat-stream {
+      width: min(880px, 100%);
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .msg-row { display: flex; gap: 12px; align-items: flex-start; }
+    .msg-row.user { justify-content: flex-end; }
+    .msg-avatar {
+      width: 32px; height: 32px; border-radius: 8px; flex: 0 0 32px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--surface); border: 1px solid var(--border);
+    }
+    .msg-bubble {
+      max-width: min(740px, 88%);
+      border-radius: 14px;
+      padding: 14px 18px;
+      box-shadow: 0 2px 8px rgba(20, 36, 58, 0.05);
+    }
+    .msg-row.user .msg-bubble {
+      background: var(--ink);
+      color: #FFFFFF;
+      border-bottom-right-radius: 4px;
+      font-size: 14px;
+    }
+    .msg-row.ai .msg-bubble {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      border-top-left-radius: 4px;
+      width: min(740px, 100%);
+    }
+    .ai-bubble-hd {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
+    }
+    .ai-title { font-weight: 700; font-size: 13px; color: var(--ink); display: inline-flex; align-items: center; gap: 8px; }
+    .scenario-tag {
+      font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px;
+      background: var(--cyan-soft); color: #0369A1; border: 1px solid #BAE6FD;
+    }
+
+    /* ChatGPT-Style Ephemeral Bottom Clarification Drawer */
+    .clarify-drawer {
+      flex: 0 0 auto;
+      padding: 0 24px 10px;
+      animation: drawerSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes drawerSlideUp {
+      from { opacity: 0; transform: translateY(14px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .clarify-card {
+      width: min(880px, 100%);
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      box-shadow: 0 -6px 28px rgba(20, 36, 58, 0.10);
+      overflow: hidden;
+    }
+    .clarify-progress-track { height: 3px; background: var(--surface-soft); width: 100%; }
+    .clarify-progress-fill { height: 100%; background: var(--cobalt); transition: width 180ms ease; }
+    .clarify-hd {
+      padding: 10px 16px 6px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .clarify-step-tag {
+      font-size: 11px; font-weight: 700; color: var(--cobalt);
+      background: var(--surface-tint); border: 1px solid #BFDBFE;
+      padding: 2px 9px; border-radius: 999px;
+    }
+    .clarify-icon-btn {
+      border: 1px solid var(--border); background: var(--surface-soft); color: var(--muted);
+      border-radius: 6px; padding: 3px 9px; font-size: 12px;
+    }
+    .clarify-icon-btn:hover { color: var(--ink); border-color: var(--border-strong); }
+    .clarify-q-title {
+      padding: 2px 16px 10px;
+      font-size: 14px; font-weight: 700; color: var(--ink);
+    }
+    .clarify-opts { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 6px; }
+    .clarify-opt-btn {
+      width: 100%; text-align: left;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 12px; border-radius: 9px;
+      border: 1px solid var(--border); background: var(--surface-soft);
+      color: var(--ink); font-size: 13px; transition: all 120ms ease;
+    }
+    .clarify-opt-btn:hover {
+      border-color: var(--cobalt); background: var(--surface-tint); color: var(--cobalt);
+    }
+    .clarify-opt-left { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+    .clarify-opt-num {
+      width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
+      background: var(--surface); border: 1px solid var(--border);
+      font-size: 11px; font-weight: 700; color: var(--muted);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .clarify-opt-btn:hover .clarify-opt-num {
+      background: var(--cobalt); border-color: var(--cobalt); color: #FFFFFF;
+    }
+    .clarify-custom-row {
+      padding: 0 16px 12px;
+      display: flex; gap: 8px; align-items: center;
+    }
+    .clarify-custom-row input {
+      flex: 1 1 auto; padding: 7px 11px; border-radius: 8px;
+      border: 1px solid var(--border-strong); background: var(--surface); font-size: 12px; margin: 0;
+    }
+    .warn-box {
+      padding: 10px 13px; border-radius: 8px;
+      background: var(--amber-bg); border: 1px solid var(--amber-bd);
+      color: #78350F; font-size: 12px; line-height: 1.6;
+    }
+
+    /* Plan checklist inside AI bubble */
+    .codex-q-title { font-weight: 700; font-size: 13px; color: var(--ink); margin-bottom: 8px; }
+    .codex-opt {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 11px; margin-bottom: 6px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--surface);
+      cursor: pointer; transition: border-color 120ms ease, background 120ms ease;
+    }
+    .codex-opt:hover { border-color: #93C5FD; background: #F8FAFF; }
+    .codex-opt-num {
+      width: 20px; height: 20px; border-radius: 5px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      font-size: 11px; font-weight: 700; color: var(--muted);
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .codex-custom-input {
+      width: 100%; padding: 8px 10px; border-radius: 7px;
+      border: 1px solid var(--border-strong); background: var(--surface);
+      font-size: 12px; margin-top: 4px;
+    }
+
+    /* Deliverable Footer at Bottom of Final AI Bubble */
+    .bubble-cta-footer {
+      margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border-strong);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .chat-bottom-bar {
+      flex: 0 0 auto;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 10px 24px;
+    }
+    .chat-bottom-inner {
+      width: min(880px, 100%); margin: 0 auto;
+      display: flex; align-items: center; gap: 10px;
+      border: 1px solid var(--border-strong); border-radius: 12px;
+      padding: 6px 8px 6px 14px; background: var(--surface-soft);
+    }
+
+    /* Shared Buttons, Tables, Badges */
+    .btn {
+      border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+      padding: 7px 14px; border-radius: 8px; font-weight: 600; font-size: 13px;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { background: var(--surface-soft); }
+    .btn-primary { background: var(--cobalt); color: #FFFFFF; border-color: var(--cobalt); }
+    .btn-primary:hover { background: var(--cobalt-hover); }
+    .sub-muted { font-size: 12px; color: var(--muted); }
+    table.plan-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 8px 0 12px; }
+    table.plan-table th, table.plan-table td {
+      padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left;
+    }
+    table.plan-table th { background: var(--surface-soft); color: var(--muted); font-weight: 700; font-size: 11px; }
+    .metric-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+    .metric-chip {
+      padding: 4px 10px; border-radius: 8px; background: var(--surface-soft);
+      border: 1px solid var(--border); font-size: 12px; color: var(--ink-2);
+    }
+    .step-check-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+    .step-check-item {
+      display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+      border-radius: 7px; background: var(--green-bg); border: 1px solid var(--green-bd);
+      font-size: 12px; color: var(--ink);
+    }
+
+    /* ==================== VIEW 3: REVIEW QUEUE WORKBENCH ==================== */
+    .review-shell { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .queue-bar {
+      flex: 0 0 auto; background: var(--surface); border-bottom: 1px solid var(--border);
+      padding: 8px 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      overflow-x: auto;
+    }
+    .queue-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .queue-tab {
+      padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--surface-soft); color: var(--ink-2); font-size: 12px; font-weight: 600;
+    }
+    .queue-tab.active { background: var(--ink); color: #FFFFFF; border-color: var(--ink); }
+    .human-gate-bar {
+      flex: 0 0 auto; padding: 9px 18px; background: var(--amber-bg); border-bottom: 1px solid var(--amber-bd);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .workbench-frame { flex: 1 1 auto; width: 100%; min-height: 480px; border: 0; background: #FFFFFF; }
+    .export-footer {
+      flex: 0 0 52px; background: var(--surface); border-top: 1px solid var(--border);
+      padding: 0 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .export-actions { display: flex; align-items: center; gap: 10px; position: relative; }
+    .export-menu {
+      position: absolute; right: 0; bottom: calc(100% + 8px); width: 240px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 10px 24px rgba(20,36,58,0.12); padding: 6px; display: none; z-index: 35;
+    }
+    .export-menu.open { display: block; }
+    .menu-item {
+      width: 100%; text-align: left; border: 0; background: transparent;
+      padding: 8px 10px; border-radius: 6px; font-size: 12px; color: var(--ink); display: block; text-decoration: none;
+    }
+    .menu-item:hover { background: var(--surface-tint); color: var(--cobalt); }
+
+    /* ==================== VIEW 4: HISTORY REPORTS MASTER-DETAIL ==================== */
+    .history-shell {
+      flex: 1 1 auto; min-height: 0;
+      display: grid; grid-template-columns: 330px 1fr;
+      overflow: hidden;
+    }
+    .history-list-pane {
+      background: var(--surface); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .history-search-hd {
+      padding: 12px 14px; border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .history-search-input {
+      width: 100%; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border-strong);
+      font-size: 12px; background: var(--surface-soft);
+    }
+    .history-list-scroll { flex: 1 1 auto; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .report-card {
+      padding: 11px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--surface); cursor: pointer; text-align: left; width: 100%;
+    }
+    .report-card:hover { border-color: var(--border-strong); background: var(--surface-soft); }
+    .report-card.active { border-color: var(--cobalt); background: var(--surface-tint); }
+    .history-preview-pane { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+    .history-preview-hd {
+      flex: 0 0 auto; background: var(--surface); border-bottom: 1px solid var(--border);
+      padding: 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    #history-preview-frame { flex: 1 1 auto; width: 100%; border: 0; background: #FFFFFF; min-height: 460px; }
+
+    /* Modal Backdrop preserved for compatibility */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface); width: min(640px, 92vw); max-height: 85vh; overflow-y: auto;
+      border-radius: 10px; padding: 20px; border: 1px solid var(--border);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+    }
+
+    @media (max-width: 960px) {
+      .history-shell { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Fixed 56px Global Topbar with VeriSpec SVG Logo + Wordmark -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-lockup" aria-label="VeriSpec">
+        <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="28" height="28" rx="7" fill="#14243A"/>
+          <circle cx="13" cy="13" r="6.5" stroke="#38BDF8" stroke-width="2"/>
+          <path d="M10.4 13.1L12.3 15L16.1 10.9" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M18 18L21.5 21.5" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">VeriSpec</span>
+      </div>
+      <span class="brand-divider"></span>
+      <span class="phase-label" id="topbar-phase">新建调研</span>
+      <span class="run-info mono" id="run-info">就绪</span>
+    </div>
+
+    <nav class="stepper" aria-label="调研阶段">
+      <button type="button" class="step-btn active" data-stage="new"><span class="dot">1</span>需求</button>
+      <span class="step-sep">→</span>
+      <button type="button" class="step-btn" data-stage="plan"><span class="dot">2</span>计划</button>
+      <span class="step-sep">→</span>
+      <button type="button" class="step-btn" data-stage="exec"><span class="dot">3</span>执行</button>
+      <span class="step-sep">→</span>
+      <button type="button" class="step-btn" data-stage="review"><span class="dot">4</span>审阅</button>
+    </nav>
+
+    <div class="topbar-right">
+      <span class="status-pill" id="status-pill">就绪</span>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- Collapsible Left Sidebar -->
+    <aside class="left-rail">
+      <div class="rail-top">
+        <div class="rail-hd">
+          <span class="rail-brand-text">VeriSpec</span>
+          <button type="button" class="rail-toggle" id="rail-toggle-btn" title="折叠导航 ([)">⇄</button>
+        </div>
+
+        <button type="button" class="nav-btn active" data-side="new">
+          <span class="nav-left"><span>✦</span><span class="nav-label">新建调研</span></span>
+        </button>
+        <button type="button" class="nav-btn" data-side="queue">
+          <span class="nav-left"><span>⚑</span><span class="nav-label">审阅队列</span></span>
+          <span class="nav-badge tabular" id="queue-count-badge">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-side="history">
+          <span class="nav-left"><span>☷</span><span class="nav-label">历史报告</span></span>
+          <span class="nav-badge tabular" id="history-count-badge">0</span>
+        </button>
+
+        <button type="button" class="rail-resume-btn hidden" id="rail-back-to-chat">
+          <span>💬 返回当前对话</span>
+          <span>→</span>
+        </button>
+      </div>
+
+      <div class="rail-foot">
+        <div class="rail-foot-detail">
+          <div>VeriSpec · SpecAudit Engine</div>
+          <div id="rail-active-run" class="mono">run: —</div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <!-- ==================== VIEW 1: HERO LANDING (p2 inspired) ==================== -->
+      <section id="stage-hero" class="hero-wrap">
+        <div class="hero-card">
+          <div class="hero-body">
+            <!-- Generated Editorial Illustration: Smartphone Market Research -->
+            <div class="hero-svg-box">
+              <img src="/assets/hero_research.png" alt="VeriSpec 手机市场调研" class="hero-img"/>
+            </div>
+
+            <div class="hero-eyebrow">VeriSpec · AI Competitive Research</div>
+            <h1 class="hero-title">From prompt to audited report at the speed of proof.</h1>
+            <p class="hero-sub">
+              告诉我们你要调研的机型或问题，AI 自动判定业务场景、抓取官方快照、执行 Python 确定性核算，输出可追溯的 Excel 底稿与 Word 正式报告。
+            </p>
+
+            <div class="starter-pills">
+              <button type="button" class="starter-pill" onclick="fillAndRun('对比 Xiaomi 15、OPPO Find X8 和 vivo X200 的 120Hz LTPO、官方首发价差和重负载发热掉帧口碑')">
+                三旗舰对比：120Hz LTPO & 价差热口碑
+              </button>
+              <button type="button" class="starter-pill" onclick="fillAndRun('Xiaomi 15 最近表现不佳，帮我看看怎么回事')">
+                模糊需求演示（触发场景澄清问卷）
+              </button>
+              <button type="button" class="starter-pill" onclick="fillAndRun('我们准备立项一款 4000 元档新机，对标 Xiaomi 15 和 vivo X200 评估配置梯度')">
+                新品立项：4000 元档配置梯度规划
+              </button>
+            </div>
+          </div>
+
+          <div class="composer-dock">
+            <div class="composer-bar-inner">
+              <textarea id="raw-request" class="composer-input" rows="1" placeholder="输入你的竞品调研需求，例如：对比 Xiaomi 15、OPPO Find X8 和 vivo X200 的 120Hz LTPO 与价差..."></textarea>
+              <button type="button" class="wand-btn" id="hero-submit-btn" onclick="startRun()" title="开始调研 (Enter)">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M15 4V2"/>
+                  <path d="M15 16v-2"/>
+                  <path d="M8 9h2"/>
+                  <path d="M20 9h2"/>
+                  <path d="M17.8 11.8L19 13"/>
+                  <path d="M15 9h0"/>
+                  <path d="M17.8 6.2L19 5"/>
+                  <path d="M3 21l9-9"/>
+                  <path d="M12.2 6.2L11 5"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: CONVERSATIONAL CHAT FLOW ==================== -->
+      <section id="stage-chat" class="chat-shell hidden">
+        <div class="chat-feed" id="chat-feed">
+          <div class="chat-stream" id="chat-stream"></div>
+        </div>
+        <!-- ChatGPT-style Ephemeral Bottom Clarification Drawer (disappears after submit) -->
+        <div id="clarify-drawer" class="clarify-drawer hidden" aria-live="polite"></div>
+        <div class="chat-bottom-bar">
+          <div class="chat-bottom-inner">
+            <input type="text" id="chat-follow-input" class="composer-input" style="padding:4px 0;" placeholder="输入新的调研指令开启下一轮研究，或在上方 AI 卡片中选择响应…"/>
+            <button type="button" class="wand-btn" style="width:36px;height:36px;flex-basis:36px;border-radius:8px;" id="chat-send-btn" title="发送">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 21l9-9"/>
+                <path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: REVIEW QUEUE WORKBENCH ==================== -->
+      <section id="tab-queue" class="review-shell hidden">
+        <div class="queue-bar">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <strong style="font-size:13px;color:var(--ink);">审阅队列</strong>
+            <div class="queue-tabs" id="queue-tabs-list">
+              <span class="sub-muted">暂无待审阅任务，请先从「新建调研」发起分析。</span>
+            </div>
+          </div>
+          <button type="button" class="btn" id="refresh-queue-btn" style="padding:4px 10px;font-size:12px;">刷新队列</button>
+        </div>
+
+        <div id="human-gate-bar" class="human-gate-bar hidden">
+          <div>
+            <strong>L3 人工终审门禁：</strong>
+            <span id="human-gate-meta" class="mono">等待审阅确认</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="inline-export-mode" style="width:auto;margin:0;padding:4px 8px;border-radius:6px;border:1px solid var(--border-strong);">
+              <option value="internal_review">internal_review（完整工作台）</option>
+              <option value="external_demo">external_demo（对外严格脱敏）</option>
+            </select>
+            <button type="button" class="btn btn-primary" id="inline-approve-all-btn">全部批准并正式发布</button>
+          </div>
+        </div>
+
+        <iframe id="workbench-frame" class="workbench-frame"></iframe>
+
+        <footer class="export-footer">
+          <span class="sub-muted" id="queue-footer-status">工作台底稿与正式报告支持离线 .xlsx / .docx 下载与溯源核查</span>
+          <div class="export-actions">
+            <button type="button" class="btn" id="server-export-xlsx-btn">导出底稿 (.xlsx)</button>
+            <div style="position:relative;">
+              <button type="button" class="btn btn-primary" id="server-export-report-toggle">导出报告 ▾</button>
+              <div class="export-menu" id="server-export-menu">
+                <a class="menu-item" id="server-export-docx-link" href="#" download>导出 Word 报告 (.docx)</a>
+                <a class="menu-item" id="open-tab-link" target="_blank">在新标签页打开完整工作台 ↗</a>
+              </div>
+            </div>
+          </div>
+        </footer>
+      </section>
+
+      <!-- ==================== VIEW 4: HISTORY REPORTS MASTER-DETAIL ==================== -->
+      <section id="tab-history" class="history-shell hidden">
+        <aside class="history-list-pane">
+          <div class="history-search-hd">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <strong style="font-size:14px;">历史报告库</strong>
+              <button type="button" class="btn" id="refresh-history-btn" style="padding:3px 9px;font-size:12px;">刷新</button>
+            </div>
+            <input type="text" id="history-filter-input" class="history-search-input" placeholder="按机型、场景或 Run ID 筛选…"/>
+          </div>
+          <div class="history-list-scroll" id="history-list-scroll">
+            <div class="sub-muted" style="padding:12px;">正在加载历史报告…</div>
+          </div>
+        </aside>
+
+        <div class="history-preview-pane">
+          <div class="history-preview-hd">
+            <div>
+              <strong id="history-preview-title" style="font-size:14px;">选择左侧任意历史报告以预览与导出</strong>
+              <div id="history-preview-meta" class="sub-muted mono">—</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <a class="btn hidden" id="hist-dl-xlsx" href="#" download>导出底稿 (.xlsx)</a>
+              <a class="btn btn-primary hidden" id="hist-dl-docx" href="#" download>导出报告 (.docx)</a>
+              <a class="btn hidden" id="hist-dl-json" href="#" download>导出 JSON</a>
+              <a class="btn hidden" id="hist-open-tab" href="#" target="_blank">新标签页打开 ↗</a>
+            </div>
+          </div>
+          <iframe id="history-preview-frame" title="历史报告预览"></iframe>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Preserved Modal Backdrop for DOM backward compatibility -->
+  <div class="modal-backdrop" id="modal-backdrop">
+    <div class="modal" id="modal-content"></div>
+  </div>
+
+  <script>
+    const SCENARIO_ZH = {
+      feature_launch: "功能上线",
+      new_product_planning: "新品立项",
+      post_launch_review: "上市后复盘",
+      "功能上线": "功能上线",
+      "新品立项": "新品立项",
+      "上市后复盘": "上市后复盘"
+    };
+
+    let currentRunId = null;
+    let currentSide = "new";
+    let historyReports = [];
+    let selectedHistoryRunId = null;
+    let pendingInterrupt = null;
+    let lastRawPrompt = "";
+    let lastUserBubbleEl = null;
+    let lastLoadingRowEl = null;
+    let drawerState = null;
+
+    function escapeHtml(str) {
+      return String(str == null ? "" : str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function setStatus(msg, tone) {
+      const pill = document.getElementById("status-pill");
+      pill.textContent = msg;
+      pill.className = "status-pill" + (tone ? " " + tone : "");
+    }
+
+    function setStepperStage(stage) {
+      const order = ["new", "plan", "exec", "review"];
+      const idx = order.indexOf(stage);
+      document.querySelectorAll(".step-btn").forEach((btn) => {
+        const sIdx = order.indexOf(btn.getAttribute("data-stage"));
+        btn.classList.remove("active", "done");
+        if (sIdx < idx) btn.classList.add("done");
+        if (sIdx === idx) btn.classList.add("active");
+      });
+    }
+
+    function switchView(viewName) {
+      currentSide = viewName;
+      const titles = { new: "新建调研", chat: "调研对话", queue: "审阅队列", history: "历史报告" };
+      document.getElementById("topbar-phase").textContent = titles[viewName] || "VeriSpec";
+      const navTarget = viewName === "chat" ? "new" : viewName;
+      document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.getAttribute("data-side") === navTarget));
+
+      document.getElementById("stage-hero").classList.toggle("hidden", viewName !== "new");
+      document.getElementById("stage-chat").classList.toggle("hidden", viewName !== "chat");
+      document.getElementById("tab-queue").classList.toggle("hidden", viewName !== "queue");
+      document.getElementById("tab-history").classList.toggle("hidden", viewName !== "history");
+      document.getElementById("rail-back-to-chat").classList.toggle("hidden", !(currentRunId && viewName === "new"));
+
+      if (viewName === "queue") {
+        setStepperStage("review");
+        loadReviewQueue(currentRunId);
+      } else if (viewName === "history") {
+        loadHistoryReports();
+      } else if (viewName === "new") {
+        setStepperStage("new");
+      }
+    }
+
+    function scrollChatBottom() {
+      const feed = document.getElementById("chat-feed");
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function appendUserBubble(text) {
+      const stream = document.getElementById("chat-stream");
+      const row = document.createElement("div");
+      row.className = "msg-row user";
+      row.innerHTML = `<div class="msg-bubble">${escapeHtml(text)}</div>`;
+      stream.appendChild(row);
+      lastUserBubbleEl = row.querySelector(".msg-bubble");
+      scrollChatBottom();
+    }
+
+    function createAiBubble(title, scenarioLabel) {
+      const stream = document.getElementById("chat-stream");
+      const row = document.createElement("div");
+      row.className = "msg-row ai";
+      row.innerHTML = `
+        <div class="msg-avatar" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 28 28" fill="none">
+            <rect width="28" height="28" rx="7" fill="#14243A"/>
+            <circle cx="13" cy="13" r="6.5" stroke="#38BDF8" stroke-width="2"/>
+            <path d="M10.4 13.1L12.3 15L16.1 10.9" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="msg-bubble">
+          <div class="ai-bubble-hd">
+            <span class="ai-title">VeriSpec AI · ${escapeHtml(title)}</span>
+            ${scenarioLabel ? `<span class="scenario-tag">${escapeHtml(scenarioLabel)}</span>` : ""}
+          </div>
+          <div class="ai-bubble-body"></div>
+        </div>
+      `;
+      stream.appendChild(row);
+      scrollChatBottom();
+      return row.querySelector(".ai-bubble-body");
+    }
+
+    async function refreshSidebarCounts() {
+      try {
+        const [runsRes, repRes] = await Promise.all([fetch("/api/runs"), fetch("/api/reports")]);
+        if (runsRes.ok) {
+          const runs = await runsRes.json();
+          const pending = runs.filter((r) => r.status === "interrupted").length;
+          document.getElementById("queue-count-badge").textContent = String(pending);
+        }
+        if (repRes.ok) {
+          const reps = await repRes.json();
+          document.getElementById("history-count-badge").textContent = String(reps.length || 0);
+        }
+      } catch (_err) {
+        // ignore network hiccup on badge sync
+      }
+    }
+
+    function fillAndRun(txt) {
+      document.getElementById("raw-request").value = txt;
+      startRun();
+    }
+
+    async function startRun(overrideText) {
+      const raw = (overrideText != null ? overrideText : document.getElementById("raw-request").value).trim();
+      if (!raw) return;
+
+      lastRawPrompt = raw;
+      closeClarifyDrawer();
+      document.getElementById("chat-stream").innerHTML = "";
+      switchView("chat");
+      setStepperStage("new");
+      appendUserBubble(raw);
+      const loadingBody = createAiBubble("意图识别与场景判定", "分析中");
+      lastLoadingRowEl = loadingBody.closest(".msg-row");
+      loadingBody.innerHTML = `<div class="sub-muted">正在解析调研目标、候选机型与适用业务场景，请稍候…</div>`;
+      setStatus("正在识别意图与业务场景…", "active");
+
+      const res = await fetch("/api/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raw_request: raw })
+      });
+      const data = await res.json();
+      currentRunId = data.run_id;
+      document.getElementById("run-info").textContent = currentRunId;
+      document.getElementById("rail-active-run").textContent = `run: ${currentRunId}`;
+      if (data.interrupt && data.interrupt.type === "intent_clarification") {
+        if (lastLoadingRowEl) {
+          lastLoadingRowEl.remove();
+          lastLoadingRowEl = null;
+        }
+      } else {
+        loadingBody.innerHTML = `<div class="sub-muted">已完成意图解析（会话 <span class="mono">${escapeHtml(currentRunId)}</span>）。</div>`;
+        lastLoadingRowEl = null;
+      }
+      await refreshSidebarCounts();
+      await handleStepResponse(data);
+    }
+
+    function closeClarifyDrawer() {
+      drawerState = null;
+      const drawer = document.getElementById("clarify-drawer");
+      if (drawer) {
+        drawer.classList.add("hidden");
+        drawer.innerHTML = "";
+      }
+    }
+
+    function openClarifyDrawer(questions, message) {
+      drawerState = { questions: questions || [], message: message || "", idx: 0, answers: {}, summaryParts: [] };
+      renderClarifyDrawerStep();
+    }
+
+    function renderClarifyDrawerStep() {
+      const drawer = document.getElementById("clarify-drawer");
+      if (!drawer || !drawerState || !drawerState.questions.length) return;
+      const total = drawerState.questions.length;
+      const idx = drawerState.idx;
+      const q = drawerState.questions[idx];
+      const pct = Math.round(((idx + 1) / total) * 100);
+
+      drawer.innerHTML = `
+        <div class="clarify-card">
+          <div class="clarify-progress-track">
+            <div class="clarify-progress-fill" style="width:${pct}%"></div>
+          </div>
+          <div class="clarify-hd">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="clarify-step-tag">快速澄清 ${idx + 1} / ${total}</span>
+              <span class="sub-muted">${escapeHtml(drawerState.message || "选择后将自动并入您的提问")}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${idx > 0 ? `<button type="button" class="clarify-icon-btn" id="clarify-prev-btn">← 上一步</button>` : ""}
+              <button type="button" class="clarify-icon-btn" id="clarify-close-btn" title="关闭">×</button>
+            </div>
+          </div>
+          <div class="clarify-q-title">${escapeHtml(q.question)}</div>
+          <div class="clarify-opts">
+            ${(q.options || []).map((opt, oi) => `
+              <button type="button" class="clarify-opt-btn" data-opt="${escapeHtml(opt)}">
+                <span class="clarify-opt-left">
+                  <span class="clarify-opt-num">${oi + 1}</span>
+                  <span>${escapeHtml(opt)}</span>
+                </span>
+                <span style="font-size:12px;color:var(--muted);">→</span>
+              </button>
+            `).join("")}
+          </div>
+          ${q.allow_custom ? `
+            <div class="clarify-custom-row">
+              <input type="text" id="clarify-custom-inp" placeholder="或直接输入自定义说明，回车发送…"/>
+              <button type="button" class="btn btn-primary" id="clarify-custom-send" style="padding:6px 12px;font-size:12px;">发送</button>
+            </div>
+          ` : ""}
+        </div>
+      `;
+      drawer.classList.remove("hidden");
+
+      const chooseAnswer = (val) => {
+        const clean = String(val || "").trim();
+        if (!clean) return;
+        drawerState.answers[q.field] = clean;
+        drawerState.summaryParts[idx] = clean;
+        if (idx + 1 < total) {
+          drawerState.idx += 1;
+          renderClarifyDrawerStep();
+        } else {
+          const finalAnswers = Object.assign({}, drawerState.answers);
+          const mergedPrompt = `${lastRawPrompt}（已明确：${drawerState.summaryParts.filter(Boolean).join("；")}）`;
+          closeClarifyDrawer();
+          if (lastUserBubbleEl) {
+            lastUserBubbleEl.textContent = mergedPrompt;
+          }
+          resumeRun(finalAnswers);
+        }
+      };
+
+      drawer.querySelectorAll(".clarify-opt-btn").forEach((btn) => {
+        btn.onclick = () => chooseAnswer(btn.getAttribute("data-opt"));
+      });
+      const prevBtn = drawer.querySelector("#clarify-prev-btn");
+      if (prevBtn) {
+        prevBtn.onclick = () => {
+          drawerState.idx = Math.max(0, drawerState.idx - 1);
+          renderClarifyDrawerStep();
+        };
+      }
+      drawer.querySelector("#clarify-close-btn").onclick = () => closeClarifyDrawer();
+      const customInp = drawer.querySelector("#clarify-custom-inp");
+      const customBtn = drawer.querySelector("#clarify-custom-send");
+      if (customInp && customBtn) {
+        customBtn.onclick = () => chooseAnswer(customInp.value);
+        customInp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            chooseAnswer(customInp.value);
+          }
+        });
+      }
+    }
+
+    async function resumeRun(payload, userSummaryText) {
+      if (userSummaryText) {
+        appendUserBubble(userSummaryText);
+      }
+      setStepperStage("exec");
+      setStatus("正在执行检索、核算与报告生成…", "active");
+      const workingBody = createAiBubble("正在执行竞品采集与核算", "执行中");
+      workingBody.innerHTML = `<div class="sub-muted">VeriSpec 正在检索权威信源、执行 Python 口径核算并校验 L1/L2 逐字引文…</div>`;
+
+      const res = await fetch("/api/resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: currentRunId, resume: payload })
+      });
+      const data = await res.json();
+      workingBody.closest(".msg-row").remove();
+      await refreshSidebarCounts();
+      await handleStepResponse(data);
+    }
+
+    async function handleStepResponse(data) {
+      pendingInterrupt = data.interrupt || null;
+
+      if (data.status === "completed") {
+        closeClarifyDrawer();
+        if (data.report_status === "plan_rejected") {
+          setStepperStage("plan");
+          setStatus("计划已取消", "warn");
+          const body = createAiBubble("已取消当前研究计划", "已终止");
+          body.innerHTML = `
+            <div class="sub-muted" style="line-height:1.6;">
+              已停止本次研究任务，未启动网页抓取与报告导出。您可以在下方输入框重新描述需求，或调整机型后再发起调研。
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+              <button type="button" class="btn btn-primary" id="chat-restart-hero-btn">重新发起调研</button>
+            </div>
+          `;
+          body.querySelector("#chat-restart-hero-btn").onclick = () => {
+            switchView("new");
+            document.getElementById("raw-request").focus();
+          };
+          scrollChatBottom();
+          return;
+        }
+        setStepperStage("review");
+        setStatus("执行完成 · 已发布", "ok");
+        await renderDeliverableBubble(data, false);
+        return;
+      }
+
+      const intr = data.interrupt || {};
+      if (intr.type === "intent_clarification") {
+        setStepperStage("new");
+        setStatus("请从下方弹窗补充偏好", "warn");
+        openClarifyDrawer(intr.questions || [], intr.message || "");
+      } else if (intr.type === "plan_approval") {
+        setStepperStage("plan");
+        setStatus("已识别场景 · 等待批准计划", "warn");
+        const plan = intr.plan || {};
+        const scenRaw = plan.scenario || "feature_launch";
+        const scenZh = SCENARIO_ZH[scenRaw] || scenRaw;
+        const body = createAiBubble(`已锁定研究计划 (Plan v${escapeHtml(plan.plan_version || 1)})`, `识别场景：${scenZh}`);
+        const skuRows = (plan.candidate_skus || []).map((s) => `
+          <tr>
+            <td><strong>${escapeHtml(s.sku_name)}</strong></td>
+            <td>${escapeHtml(s.role || "对照样本")}</td>
+            <td>${escapeHtml(s.selection_reason || s.rationale || "同价位核心对照样本")}</td>
+          </tr>
+        `).join("");
+        const sqHtml = (plan.sub_questions || []).map((sq) =>
+          `<label class="codex-opt" style="margin-bottom:5px;">
+            <input type="checkbox" name="chat_sq" value="${escapeHtml(sq.id)}" checked/>
+            <span class="mono" style="font-weight:700;">[${escapeHtml(sq.id)}]</span>
+            <span>${escapeHtml(sq.question)}</span>
+          </label>`
+        ).join("");
+        body.innerHTML = `
+          <div style="margin-bottom:10px;padding:9px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:12px;">
+            <strong>改写后调研目标：</strong>${escapeHtml(intr.rewritten_prompt || "")}
+          </div>
+          <table class="plan-table">
+            <thead><tr><th>候选机型</th><th>定位角色</th><th>入选依据</th></tr></thead>
+            <tbody>${skuRows || '<tr><td colspan="3">待定</td></tr>'}</tbody>
+          </table>
+          <div class="codex-q-title" style="margin-top:8px;">比较维度与核查子问题</div>
+          ${sqHtml}
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+            <button type="button" class="btn" id="chat-reject-plan">退回调整</button>
+            <button type="button" class="btn btn-primary" id="chat-approve-plan">批准并开始调研 →</button>
+          </div>
+        `;
+        scrollChatBottom();
+        const lockPlanCard = () => {
+          const rBtn = body.querySelector("#chat-reject-plan");
+          const aBtn = body.querySelector("#chat-approve-plan");
+          if (rBtn) rBtn.disabled = true;
+          if (aBtn) aBtn.disabled = true;
+        };
+        body.querySelector("#chat-reject-plan").onclick = () => {
+          openPlanAdjustDrawer(plan, lockPlanCard);
+        };
+        body.querySelector("#chat-approve-plan").onclick = () => {
+          closeClarifyDrawer();
+          lockPlanCard();
+          const kept = Array.from(body.querySelectorAll('input[name="chat_sq"]:checked')).map((el) => el.value);
+          resumeRun({ approved: true, keep_sub_question_ids: kept }, `批准研究计划（保留 ${kept.length} 个核查维度）并开始执行`);
+        };
+      } else if (intr.type === "human_review") {
+        setStepperStage("review");
+        setStatus("底稿与报告就绪 · 待终审", "warn");
+        await renderDeliverableBubble(data, true);
+      }
+    }
+
+    function openPlanAdjustDrawer(plan, lockPlanCard) {
+      const drawer = document.getElementById("clarify-drawer");
+      if (!drawer) return;
+      const skus = (plan.candidate_skus || []).map((s) => s.sku_name).filter(Boolean);
+
+      const renderDrawer = () => {
+        drawer.innerHTML = `
+          <div class="clarify-card">
+            <div class="clarify-progress-track">
+              <div class="clarify-progress-fill" style="width:100%"></div>
+            </div>
+            <div class="clarify-hd">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="clarify-step-tag">调整研究计划 · Plan v${escapeHtml(plan.plan_version || 1)}</span>
+                <span class="sub-muted">修改对标机型或补充调研要求后重新生成计划</span>
+              </div>
+              <button type="button" class="clarify-icon-btn" id="plan-adj-close" title="关闭">×</button>
+            </div>
+            <div style="padding:4px 16px 12px;">
+              <div style="font-size:12px;font-weight:700;color:var(--ink-2);margin-bottom:6px;">当前对比机型</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;" id="plan-adj-skus">
+                ${skus.map((s, i) => `
+                  <span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--surface-soft);border:1px solid var(--border);font-size:12px;">
+                    <span>${escapeHtml(s)}</span>
+                    <button type="button" data-rm-idx="${i}" style="border:0;background:transparent;color:var(--muted);padding:0 2px;">×</button>
+                  </span>
+                `).join("")}
+              </div>
+              <div style="display:flex;gap:8px;margin-bottom:10px;">
+                <input type="text" id="plan-add-sku-inp" style="flex:1 1 auto;padding:6px 10px;border-radius:7px;border:1px solid var(--border-strong);font-size:12px;" placeholder="新增对照机型，如 Samsung Galaxy S24（回车添加）"/>
+                <button type="button" class="btn" id="plan-add-sku-btn" style="padding:5px 12px;font-size:12px;">+ 添加机型</button>
+              </div>
+              <input type="text" id="plan-adjust-note" class="codex-custom-input" placeholder="补充调整意见（可选）：如改为侧重 6000mAh 电池与百瓦快充对比、换用新品立项视角…"/>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px;">
+                <button type="button" class="btn" id="plan-abort-btn" style="color:var(--red);border-color:var(--red-bd);">终止本次调研</button>
+                <button type="button" class="btn btn-primary" id="plan-regen-btn">按调整重新生成计划 →</button>
+              </div>
+            </div>
+          </div>
+        `;
+        drawer.classList.remove("hidden");
+
+        drawer.querySelector("#plan-adj-close").onclick = () => closeClarifyDrawer();
+        drawer.querySelectorAll("[data-rm-idx]").forEach((btn) => {
+          btn.onclick = () => {
+            skus.splice(Number(btn.getAttribute("data-rm-idx")), 1);
+            renderDrawer();
+          };
+        });
+        const addSku = () => {
+          const val = (drawer.querySelector("#plan-add-sku-inp").value || "").trim();
+          if (val && !skus.includes(val)) {
+            skus.push(val);
+            renderDrawer();
+          }
+        };
+        drawer.querySelector("#plan-add-sku-btn").onclick = addSku;
+        drawer.querySelector("#plan-add-sku-inp").addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            addSku();
+          }
+        });
+        drawer.querySelector("#plan-abort-btn").onclick = () => {
+          closeClarifyDrawer();
+          if (lockPlanCard) lockPlanCard();
+          resumeRun({ approved: false, reason: "用户取消了当前研究计划" }, "终止本次调研");
+        };
+        drawer.querySelector("#plan-regen-btn").onclick = async () => {
+          const note = (drawer.querySelector("#plan-adjust-note").value || "").trim();
+          const oldRunId = currentRunId;
+          closeClarifyDrawer();
+          if (lockPlanCard) lockPlanCard();
+          if (oldRunId) {
+            try {
+              await fetch("/api/resume", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ run_id: oldRunId, resume: { approved: false, reason: "按用户意见重新规划" } })
+              });
+            } catch (_err) {
+              // ignore old session cleanup error
+            }
+          }
+          const parts = [];
+          if (skus.length) parts.push(`对照机型限定为：${skus.join("、")}`);
+          if (note) parts.push(`调整说明：${note}`);
+          const base = (lastRawPrompt || "").trim();
+          const revisedPrompt = parts.length ? `${base}（${parts.join("；")}）` : base;
+          await startRun(revisedPrompt);
+        };
+      };
+      renderDrawer();
+    }
+
+    async function renderDeliverableBubble(data, isPendingReview) {
+      let detail = null;
+      try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(currentRunId)}/detail`);
+        if (res.ok) detail = await res.json();
+      } catch (_err) {
+        detail = null;
+      }
+      const brief = (detail && detail.brief) || {};
+      const scenZh = SCENARIO_ZH[brief.scenario] || brief.scenario || "竞品调研";
+      const claims = (detail && detail.claims) || [];
+      const evSources = (detail && detail.evidence_sources) || [];
+      const worksheets = (detail && detail.worksheets) || [];
+      const gaps = (detail && detail.analysis_gaps) || [];
+      const noEvidence = (detail && detail.report_status === "no_usable_evidence") || (evSources.length === 0 && claims.length === 0);
+      const execSummary = (detail && detail.report_sections && detail.report_sections.executive_summary) || "";
+
+      const body = createAiBubble(
+        noEvidence ? "未检索到可用权威信源（已阻止无依据生成）" : (isPendingReview ? "报告与核算底稿已生成（等待 L3 人工终审）" : "调研完成 · 正式报告已发布"),
+        scenZh
+      );
+      body.innerHTML = noEvidence ? `
+        <div class="warn-box">
+          <strong>当前运行没有产出有效信源或结论：</strong><br/>
+          ${gaps.length ? gaps.map((g) => `• ${escapeHtml(g)}`).join("<br/>") : "• 未匹配到权威信源。"}<br/>
+          • 请在 <code>.env</code> 中配置 <code>DEEPSEEK_API_KEY</code>（或 <code>TAVILY_API_KEY</code> / <code>SERPER_API_KEY</code>）后重启服务以启用全网实时权威检索；或先使用内置离线机型 <code>Xiaomi 15</code> / <code>OPPO Find X8</code> / <code>vivo X200</code>。
+        </div>
+        ${execSummary ? `<div style="margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:13px;color:var(--ink-2);">${escapeHtml(execSummary)}</div>` : ""}
+        <div class="bubble-cta-footer">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载底稿 (.xlsx)</a>
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载报告 (.docx)</a>
+          </div>
+          <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">前往审阅队列 →</button>
+        </div>
+      ` : `
+        <div class="step-check-list">
+          <div class="step-check-item">✓ 已抓取权威信源与网页快照 <strong>${evSources.length}</strong> 条</div>
+          <div class="step-check-item">✓ 已完成 Python 确定性核算底稿 <strong>${worksheets.length}</strong> 项</div>
+          <div class="step-check-item">✓ 已生成可追溯结论与引文核验 <strong>${claims.length}</strong> 条，并输出 .xlsx 底稿与 .docx 报告</div>
+        </div>
+        ${execSummary ? `<div style="margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:13px;color:var(--ink-2);">${escapeHtml(execSummary)}</div>` : ""}
+        <div class="metric-row">
+          <span class="metric-chip tabular">结论条目：<strong>${claims.length}</strong></span>
+          <span class="metric-chip tabular">信源快照：<strong>${evSources.length}</strong></span>
+          <span class="metric-chip tabular">核算底稿：<strong>${worksheets.length}</strong></span>
+        </div>
+        <div class="bubble-cta-footer">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载底稿 (.xlsx)</a>
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载报告 (.docx)</a>
+          </div>
+          <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">前往审阅队列 →</button>
+        </div>
+      `;
+      body.querySelector("#chat-goto-queue-btn").onclick = () => switchView("queue");
+      scrollChatBottom();
+    }
+
+    // ==================== VIEW 3: REVIEW QUEUE WORKBENCH ====================
+    async function loadReviewQueue(preferredRunId) {
+      const container = document.getElementById("queue-tabs-list");
+      try {
+        const res = await fetch("/api/runs");
+        const runs = await res.json();
+        const targetId = preferredRunId || (runs[0] && runs[0].run_id) || null;
+        if (!runs.length) {
+          container.innerHTML = `<span class="sub-muted">当前暂无运行中或待审阅会话，请先从「新建调研」发起分析。</span>`;
+          document.getElementById("human-gate-bar").classList.add("hidden");
+          return;
+        }
+        container.innerHTML = runs.map((r) => `
+          <button type="button" class="queue-tab ${r.run_id === targetId ? "active" : ""}" data-qid="${escapeHtml(r.run_id)}">
+            ${escapeHtml(r.our_product || r.run_id)} · ${r.status === "interrupted" ? "待审阅" : "已完成"}
+          </button>
+        `).join("");
+        container.querySelectorAll(".queue-tab").forEach((btn) => {
+          btn.onclick = () => selectQueueRun(btn.getAttribute("data-qid"));
+        });
+        if (targetId) {
+          await selectQueueRun(targetId);
+        }
+      } catch (_err) {
+        container.innerHTML = `<span class="sub-muted">读取审阅队列失败。</span>`;
+      }
+    }
+
+    async function selectQueueRun(runId) {
+      currentRunId = runId;
+      document.getElementById("run-info").textContent = runId;
+      document.getElementById("rail-active-run").textContent = `run: ${runId}`;
+      document.querySelectorAll("#queue-tabs-list .queue-tab").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-qid") === runId);
+      });
+      const wbUrl = `/runs/${encodeURIComponent(runId)}/workbench`;
+      document.getElementById("workbench-frame").src = wbUrl;
+      document.getElementById("open-tab-link").href = wbUrl;
+      document.getElementById("server-export-docx-link").href = `/runs/${encodeURIComponent(runId)}/export/report.docx`;
+
+      const gate = document.getElementById("human-gate-bar");
+      try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/detail`);
+        if (!res.ok) {
+          gate.classList.add("hidden");
+          return;
+        }
+        const detail = await res.json();
+        const fmt = detail.formatted || {};
+        const intr = fmt.interrupt || {};
+        if (fmt.status === "interrupted" && intr.type === "human_review") {
+          const claims = intr.claim_ids || [];
+          gate.classList.remove("hidden");
+          document.getElementById("human-gate-meta").textContent =
+            `Plan v${intr.plan_version} / Report v${intr.report_version} · 待核对 ${claims.length} 条结论`;
+          document.getElementById("inline-approve-all-btn").onclick = async () => {
+            const decisions = {};
+            claims.forEach((cid) => { decisions[cid] = { status: "approved", comment: "Web UI approved" }; });
+            await fetch("/api/resume", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                run_id: runId,
+                resume: {
+                  report_content_sha256: intr.report_content_sha256,
+                  reviewer_name: "web_reviewer",
+                  export_mode: document.getElementById("inline-export-mode").value,
+                  decisions
+                }
+              })
+            });
+            setStatus("已终审并发布", "ok");
+            await refreshSidebarCounts();
+            await loadReviewQueue(runId);
+          };
+        } else {
+          gate.classList.add("hidden");
+        }
+      } catch (_err) {
+        gate.classList.add("hidden");
+      }
+    }
+
+    // ==================== VIEW 4: HISTORY REPORTS MASTER-DETAIL ====================
+    async function loadHistoryReports() {
+      const listEl = document.getElementById("history-list-scroll");
+      try {
+        const res = await fetch("/api/reports");
+        historyReports = await res.json();
+        document.getElementById("history-count-badge").textContent = String(historyReports.length || 0);
+        renderHistoryList();
+      } catch (_err) {
+        listEl.innerHTML = `<div class="sub-muted" style="padding:12px;">读取历史报告失败。</div>`;
+      }
+    }
+
+    function renderHistoryList() {
+      const listEl = document.getElementById("history-list-scroll");
+      const q = (document.getElementById("history-filter-input").value || "").trim().toLowerCase();
+      const filtered = historyReports.filter((r) => {
+        if (!q) return true;
+        return [r.title, r.run_id, r.scenario, r.our_product].some((f) => String(f || "").toLowerCase().includes(q));
+      });
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="sub-muted" style="padding:12px;">暂无符合条件的历史报告。</div>`;
+        return;
+      }
+      if (!selectedHistoryRunId || !filtered.some((r) => r.run_id === selectedHistoryRunId)) {
+        selectedHistoryRunId = filtered[0].run_id;
+      }
+      listEl.innerHTML = filtered.map((r) => `
+        <button type="button" class="report-card ${r.run_id === selectedHistoryRunId ? "active" : ""}" data-hrid="${escapeHtml(r.run_id)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+            <strong style="font-size:13px;color:var(--ink);">${escapeHtml(r.title || r.run_id)}</strong>
+            <span class="status-pill ${r.status === "published" ? "ok" : "warn"}" style="padding:1px 7px;font-size:11px;">
+              ${r.status === "published" ? "已发布" : "草稿"}
+            </span>
+          </div>
+          <div class="mono sub-muted" style="font-size:11px;">${escapeHtml(r.run_id)} · v${escapeHtml(r.report_version)}</div>
+          <div class="sub-muted tabular" style="font-size:11px;margin-top:4px;">
+            ${escapeHtml(r.claims_count)} 条结论 · ${escapeHtml(r.evidence_count)} 条信源 · ${escapeHtml(r.updated_at || "")}
+          </div>
+        </button>
+      `).join("");
+      listEl.querySelectorAll(".report-card").forEach((btn) => {
+        btn.onclick = () => selectHistoryReport(btn.getAttribute("data-hrid"));
+      });
+      selectHistoryReport(selectedHistoryRunId);
+    }
+
+    function selectHistoryReport(runId) {
+      selectedHistoryRunId = runId;
+      document.querySelectorAll("#history-list-scroll .report-card").forEach((c) => {
+        c.classList.toggle("active", c.getAttribute("data-hrid") === runId);
+      });
+      const rec = historyReports.find((r) => r.run_id === runId);
+      if (!rec) return;
+
+      document.getElementById("history-preview-title").textContent = rec.title || rec.run_id;
+      document.getElementById("history-preview-meta").textContent =
+        `${rec.run_id} · Report v${rec.report_version} · ${rec.status === "published" ? "正式发布版" : "内部草稿版"}`;
+
+      const enc = encodeURIComponent(runId);
+      const wbUrl = `/runs/${enc}/workbench`;
+      document.getElementById("history-preview-frame").src = wbUrl;
+
+      const dlXlsx = document.getElementById("hist-dl-xlsx");
+      const dlDocx = document.getElementById("hist-dl-docx");
+      const dlJson = document.getElementById("hist-dl-json");
+      const openTab = document.getElementById("hist-open-tab");
+      dlXlsx.href = `/runs/${enc}/export/worksheets.xlsx`;
+      dlDocx.href = `/runs/${enc}/export/report.docx`;
+      dlJson.href = `/runs/${enc}/export/report.json`;
+      openTab.href = wbUrl;
+      [dlXlsx, dlDocx, dlJson, openTab].forEach((el) => el.classList.remove("hidden"));
+    }
+
+    // ==================== WIRE EVENTS & INIT ====================
+    document.getElementById("rail-toggle-btn").addEventListener("click", () => document.body.classList.toggle("rail-collapsed"));
+    document.querySelectorAll(".nav-btn").forEach((b) => {
+      b.addEventListener("click", () => switchView(b.getAttribute("data-side")));
+    });
+    document.getElementById("rail-back-to-chat").addEventListener("click", () => switchView("chat"));
+    document.getElementById("refresh-queue-btn").addEventListener("click", () => loadReviewQueue(currentRunId));
+    document.getElementById("refresh-history-btn").addEventListener("click", loadHistoryReports);
+    document.getElementById("history-filter-input").addEventListener("input", renderHistoryList);
+
+    document.getElementById("raw-request").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        startRun();
+      }
+    });
+    document.getElementById("chat-send-btn").addEventListener("click", () => {
+      const inp = document.getElementById("chat-follow-input");
+      const val = inp.value.trim();
+      if (!val) return;
+      inp.value = "";
+      startRun(val);
+    });
+    document.getElementById("chat-follow-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        document.getElementById("chat-send-btn").click();
+      }
+    });
+
+    const exportMenu = document.getElementById("server-export-menu");
+    document.getElementById("server-export-report-toggle").addEventListener("click", (e) => {
+      e.stopPropagation();
+      exportMenu.classList.toggle("open");
+    });
+    document.addEventListener("click", () => exportMenu.classList.remove("open"));
+    document.getElementById("server-export-xlsx-btn").addEventListener("click", () => {
+      if (!currentRunId) return;
+      window.location.href = `/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx`;
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+      if (e.key === "[") document.body.classList.toggle("rail-collapsed");
+    });
+
+    refreshSidebarCounts();
+  </script>
+</body>
+</html>
+"""
+
+
+class WorkflowSessionManager:
+    """Manages active LangGraph interactive sessions for the HTTP popup workbench."""
+
+    def __init__(
+        self,
+        *,
+        runs_root: str = "data/runs",
+        env_backend: str = "local",
+        llm_client: Optional[StructuredLLMClient] = None,
+        searcher: Optional[AuthoritativeSourceSearcher] = None,
+        fetcher: Optional[Callable[[str], str]] = None,
+    ) -> None:
+        self.runs_root = runs_root
+        self.env_backend = env_backend
+        self.llm_client = llm_client or StructuredLLMClient()
+        self.searcher = searcher or AuthoritativeSourceSearcher(llm_client=self.llm_client)
+        self.fetcher = fetcher
+        self._lock = threading.Lock()
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self.protocol_adapter = LangGraphProtocolAdapter(
+            runs_root=runs_root,
+            env_backend=env_backend,
+            llm_client=self.llm_client,
+            searcher=self.searcher,
+            fetcher=self.fetcher,
+        )
+
+    def start_run(self, raw_request: str, *, brief_overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        run_id = f"ui_{uuid.uuid4().hex[:8]}"
+        env = create_env_backend(run_id, runs_root=self.runs_root, env_backend=self.env_backend)
+        saver, conn = create_sqlite_checkpointer(env)
+        graph = build_specaudit_graph(
+            checkpointer=saver,
+            fetcher=self.fetcher,
+            llm_client=self.llm_client,
+            searcher=self.searcher,
+        )
+        config = {"configurable": {"thread_id": run_id}}
+        initial_state: Dict[str, Any] = {
+            "run_id": run_id,
+            "runs_root": self.runs_root,
+            "env_backend": self.env_backend,
+            "raw_request": raw_request,
+        }
+        if brief_overrides:
+            initial_state["brief"] = dict(brief_overrides)
+
+        out = graph.invoke(initial_state, config=config)
+        with self._lock:
+            self._sessions[run_id] = {
+                "graph": graph,
+                "config": config,
+                "env": env,
+                "conn": conn,
+                "last_state": out,
+            }
+        return self._format_response(run_id, out)
+
+    def resume_run(self, run_id: str, resume_payload: Any) -> Dict[str, Any]:
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        out = sess["graph"].invoke(Command(resume=resume_payload), config=sess["config"])
+        sess["last_state"] = out
+        return self._format_response(run_id, out)
+
+    def _find_run_dir(self, run_id: str) -> Optional[Path]:
+        if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id:
+            return None
+        root = Path(self.runs_root).resolve()
+        candidate = (root / run_id).resolve()
+        if candidate.parent != root or not candidate.is_dir():
+            return None
+        return candidate
+
+    def get_workbench_html(self, run_id: str) -> str:
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is not None:
+            state = sess["last_state"]
+            for key in ("published_workbench_path", "draft_workbench_path"):
+                p = state.get(key)
+                if p and Path(p).exists():
+                    return Path(p).read_text(encoding="utf-8")
+            return "<html><body><p>工作台 HTML 尚未生成。</p></body></html>"
+        run_dir = self._find_run_dir(run_id)
+        if run_dir is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        picked = _pick_latest_export(
+            run_dir / "exports",
+            ("published_workbench_v*.html", "draft_workbench_v*.html"),
+        )
+        if picked is not None and picked.exists():
+            return picked.read_text(encoding="utf-8")
+        return "<html><body><p>工作台 HTML 尚未生成。</p></body></html>"
+
+    def list_runs(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            items = list(self._sessions.items())
+        summaries: List[Dict[str, Any]] = []
+        for run_id, sess in items:
+            state = sess["last_state"]
+            env = sess["env"]
+            db = RunDatabase(env)
+            brief_raw = state.get("brief")
+            brief: Dict[str, Any] = brief_raw if isinstance(brief_raw, dict) else {}
+            formatted = self._format_response(run_id, state)
+            intr_raw = formatted.get("interrupt")
+            intr: Dict[str, Any] = intr_raw if isinstance(intr_raw, dict) else {}
+            summaries.append(
+                {
+                    "run_id": run_id,
+                    "status": formatted.get("status"),
+                    "interrupt_type": intr.get("type"),
+                    "report_status": state.get("report_status"),
+                    "our_product": brief.get("our_product") or "",
+                    "scenario": brief.get("scenario") or "",
+                    "plan_version": int(state.get("plan_version") or 1),
+                    "report_version": int(state.get("report_version") or 1),
+                    "claims_count": len(db.list_claims()),
+                    "evidence_count": len(db.list_evidence(exclude_internal=False)),
+                }
+            )
+        return summaries
+
+    def list_reports(self) -> List[Dict[str, Any]]:
+        """List live and disk-persisted historical reports sorted newest-first."""
+        records: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        with self._lock:
+            live_items = list(self._sessions.items())
+
+        for run_id, sess in live_items:
+            seen_ids.add(run_id)
+            state = sess["last_state"]
+            env = sess["env"]
+            exports_dir = env.resolve_path("exports")
+            pub_json = state.get("published_report_path")
+            draft_json = state.get("draft_report_path")
+            if not pub_json and not draft_json:
+                # Include session only once a draft/published report or claims exist, or show live run status.
+                latest_json = _pick_latest_export(
+                    exports_dir,
+                    ("published_report_v*.json", "draft_report_v*.json"),
+                )
+            else:
+                latest_json = Path(str(pub_json or draft_json))
+
+            brief_raw = state.get("brief")
+            brief: Dict[str, Any] = brief_raw if isinstance(brief_raw, dict) else {}
+            our_product = str(brief.get("our_product") or "").strip()
+            scenario = str(brief.get("scenario") or "").strip()
+            scenario_label = SCENARIO_LABELS.get(scenario, scenario or "竞品调研")
+            title = f"{our_product} · {scenario_label}" if our_product else run_id
+            db = RunDatabase(env)
+            claims_cnt = len(db.list_claims())
+            ev_cnt = len(db.list_evidence(exclude_internal=False))
+            formatted = self._format_response(run_id, state)
+            is_pub = bool(pub_json and Path(str(pub_json)).exists()) or bool(
+                _pick_latest_export(exports_dir, ("published_report_v*.json",))
+            )
+            has_draft = bool(draft_json and Path(str(draft_json)).exists()) or bool(
+                _pick_latest_export(exports_dir, ("draft_report_v*.json",))
+            )
+            status = "published" if is_pub else ("draft" if has_draft else str(formatted.get("status") or "interrupted"))
+            mtime = (
+                latest_json.stat().st_mtime
+                if latest_json is not None and latest_json.exists()
+                else datetime.now(timezone.utc).timestamp()
+            )
+            updated_at = datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+            records.append(
+                {
+                    "run_id": run_id,
+                    "title": title,
+                    "our_product": our_product,
+                    "scenario": scenario_label,
+                    "status": status,
+                    "report_version": int(state.get("report_version") or 1),
+                    "plan_version": int(state.get("plan_version") or 1),
+                    "claims_count": claims_cnt,
+                    "evidence_count": ev_cnt,
+                    "updated_at": updated_at,
+                    "has_workbench": bool(
+                        _pick_latest_export(
+                            exports_dir,
+                            ("published_workbench_v*.html", "draft_workbench_v*.html"),
+                        )
+                        or state.get("published_workbench_path")
+                        or state.get("draft_workbench_path")
+                    ),
+                    "has_xlsx": bool(
+                        _pick_latest_export(
+                            exports_dir,
+                            ("published_worksheets_v*.xlsx", "draft_worksheets_v*.xlsx"),
+                        )
+                        or state.get("published_xlsx_path")
+                        or state.get("draft_xlsx_path")
+                    ),
+                    "has_docx": bool(
+                        _pick_latest_export(
+                            exports_dir,
+                            ("published_report_v*.docx", "draft_report_v*.docx"),
+                        )
+                        or state.get("published_docx_path")
+                        or state.get("draft_docx_path")
+                    ),
+                    "source": "live",
+                }
+            )
+
+        root = Path(self.runs_root)
+        if root.is_dir():
+            for child in sorted(root.iterdir()):
+                if not child.is_dir() or child.name in seen_ids:
+                    continue
+                exports_dir = child / "exports"
+                pub_json = _pick_latest_export(exports_dir, ("published_report_v*.json",))
+                draft_json = _pick_latest_export(exports_dir, ("draft_report_v*.json",))
+                latest_json = pub_json or draft_json
+                if latest_json is None:
+                    continue
+                try:
+                    payload = json.loads(latest_json.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                brief_disk_raw = payload.get("brief")
+                brief_d: Dict[str, Any] = brief_disk_raw if isinstance(brief_disk_raw, dict) else {}
+                our_product = str(brief_d.get("our_product") or "").strip()
+                scenario = str(brief_d.get("scenario") or "").strip()
+                scenario_label = SCENARIO_LABELS.get(scenario, scenario or "竞品调研")
+                title = f"{our_product} · {scenario_label}" if our_product else child.name
+                claims_list = (
+                    payload.get("published_claims")
+                    if pub_json is not None
+                    else payload.get("claims")
+                )
+                claims_cnt = len(claims_list) if isinstance(claims_list, list) else 0
+                ev_reg_file = exports_dir / "evidence_registry.json"
+                ev_cnt = 0
+                if ev_reg_file.exists():
+                    try:
+                        ev_data = json.loads(ev_reg_file.read_text(encoding="utf-8"))
+                        if isinstance(ev_data, list):
+                            ev_cnt = len(ev_data)
+                    except Exception:
+                        ev_cnt = 0
+                updated_at = datetime.fromtimestamp(
+                    latest_json.stat().st_mtime, tz=timezone.utc
+                ).strftime("%Y-%m-%d %H:%M")
+                records.append(
+                    {
+                        "run_id": child.name,
+                        "title": title,
+                        "our_product": our_product,
+                        "scenario": scenario_label,
+                        "status": "published" if pub_json is not None else "draft",
+                        "report_version": int(payload.get("report_version") or _extract_version_num(latest_json) or 1),
+                        "plan_version": int(payload.get("plan_version") or 1),
+                        "claims_count": claims_cnt,
+                        "evidence_count": ev_cnt,
+                        "updated_at": updated_at,
+                        "has_workbench": _pick_latest_export(
+                            exports_dir,
+                            ("published_workbench_v*.html", "draft_workbench_v*.html"),
+                        )
+                        is not None,
+                        "has_xlsx": _pick_latest_export(
+                            exports_dir,
+                            ("published_worksheets_v*.xlsx", "draft_worksheets_v*.xlsx"),
+                        )
+                        is not None,
+                        "has_docx": _pick_latest_export(
+                            exports_dir,
+                            ("published_report_v*.docx", "draft_report_v*.docx"),
+                        )
+                        is not None,
+                        "source": "disk",
+                    }
+                )
+
+        records.sort(key=lambda item: (str(item.get("updated_at") or ""), str(item.get("run_id") or "")), reverse=True)
+        return records
+
+    def get_run_detail(self, run_id: str) -> Dict[str, Any]:
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        state = sess["last_state"]
+        env = sess["env"]
+        db = RunDatabase(env)
+        ws_ids = list(state.get("worksheet_ids") or [])
+        worksheets = [
+            ws.model_dump()
+            for wid in ws_ids
+            if (ws := db.get_worksheet(wid)) is not None
+        ]
+        evidence_sources = [
+            {
+                "evidence_id": rec.evidence_id,
+                "sku_name": rec.sku_name,
+                "source_type": rec.source_type,
+                "domain": urlparse(rec.original_url).netloc or rec.source_type,
+                "original_url": rec.original_url,
+                "captured_at": rec.captured_at,
+            }
+            for rec in db.list_evidence(exclude_internal=False)
+        ]
+        return {
+            "run_id": run_id,
+            "formatted": self._format_response(run_id, state),
+            "brief": dict(state.get("brief") or {}),
+            "plan": dict(state.get("plan") or {}),
+            "report_sections": dict(state.get("report_sections") or {}),
+            "report_status": state.get("report_status"),
+            "analysis_gaps": list(state.get("analysis_gaps") or []),
+            "plan_version": int(state.get("plan_version") or 1),
+            "report_version": int(state.get("report_version") or 1),
+            "claims": [c.model_dump() for c in db.list_claims()],
+            "recommendations": [r.model_dump() for r in db.list_recommendations()],
+            "worksheets": worksheets,
+            "evidence_sources": evidence_sources,
+            "draft_xlsx_path": state.get("draft_xlsx_path"),
+            "draft_docx_path": state.get("draft_docx_path"),
+            "published_xlsx_path": state.get("published_xlsx_path"),
+            "published_docx_path": state.get("published_docx_path"),
+        }
+
+    def export_xlsx_bytes(self, run_id: str) -> Tuple[str, bytes]:
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is not None:
+            state = sess["last_state"]
+            for key in ("published_xlsx_path", "draft_xlsx_path"):
+                p = state.get(key)
+                if p and Path(p).exists():
+                    path_obj = Path(p)
+                    return path_obj.name, path_obj.read_bytes()
+            env = sess["env"]
+            db = RunDatabase(env)
+            export_mode = str(state.get("export_mode") or "internal_review")
+            only_publishable = bool(state.get("published_report_path"))
+            report_version = int(state.get("report_version") or 1)
+            rel_path = f"exports/on_demand_worksheets_v{report_version}.xlsx"
+            out_path = export_worksheets_xlsx(
+                env,
+                db,
+                output_rel_path=rel_path,
+                run_id=run_id,
+                brief_dict=dict(state.get("brief") or {}),
+                plan_dict=dict(state.get("plan") or {}),
+                report_version=report_version,
+                export_mode=export_mode,
+                only_publishable=only_publishable,
+            )
+            state["draft_xlsx_path"] = str(out_path)
+            return out_path.name, out_path.read_bytes()
+
+        run_dir = self._find_run_dir(run_id)
+        if run_dir is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        exports_dir = run_dir / "exports"
+        existing = _pick_latest_export(
+            exports_dir,
+            ("published_worksheets_v*.xlsx", "draft_worksheets_v*.xlsx"),
+        )
+        if existing is not None and existing.exists():
+            return existing.name, existing.read_bytes()
+        pub_json = _pick_latest_export(exports_dir, ("published_report_v*.json",))
+        draft_json = _pick_latest_export(exports_dir, ("draft_report_v*.json",))
+        meta_file = pub_json or draft_json
+        if meta_file is None:
+            raise KeyError(f"No report exports for run_id: {run_id}")
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        plan_dict = dict(meta.get("plan") or {})
+        if not plan_dict and draft_json is not None and draft_json != meta_file:
+            draft_meta = json.loads(draft_json.read_text(encoding="utf-8"))
+            plan_dict = dict(draft_meta.get("plan") or {})
+        env_disk = LocalIsolatedEnv(run_id=run_id, runs_root=self.runs_root)
+        db_disk = RunDatabase(env_disk)
+        report_version = int(meta.get("report_version") or 1)
+        out_path = export_worksheets_xlsx(
+            env_disk,
+            db_disk,
+            output_rel_path=f"exports/on_demand_worksheets_v{report_version}.xlsx",
+            run_id=run_id,
+            brief_dict=dict(meta.get("brief") or {}),
+            plan_dict=plan_dict,
+            report_version=report_version,
+            export_mode=str(meta.get("export_mode") or "internal_review"),
+            only_publishable=(pub_json is not None),
+        )
+        return out_path.name, out_path.read_bytes()
+
+    def export_docx_bytes(self, run_id: str) -> Tuple[str, bytes]:
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is not None:
+            state = sess["last_state"]
+            for key in ("published_docx_path", "draft_docx_path"):
+                p = state.get(key)
+                if p and Path(p).exists():
+                    path_obj = Path(p)
+                    return path_obj.name, path_obj.read_bytes()
+            env = sess["env"]
+            db = RunDatabase(env)
+            export_mode = str(state.get("export_mode") or "internal_review")
+            only_publishable = bool(state.get("published_report_path"))
+            plan_version = int(state.get("plan_version") or 1)
+            report_version = int(state.get("report_version") or 1)
+            rel_path = f"exports/on_demand_report_v{report_version}.docx"
+            out_path = export_report_docx(
+                env,
+                db,
+                output_rel_path=rel_path,
+                run_id=run_id,
+                brief_dict=dict(state.get("brief") or {}),
+                plan_dict=dict(state.get("plan") or {}),
+                plan_version=plan_version,
+                report_version=report_version,
+                report_content_sha256=str(state.get("report_content_sha256") or ""),
+                export_mode=export_mode,
+                analysis_gaps=list(state.get("analysis_gaps") or []),
+                only_publishable=only_publishable,
+            )
+            state["draft_docx_path"] = str(out_path)
+            return out_path.name, out_path.read_bytes()
+
+        run_dir = self._find_run_dir(run_id)
+        if run_dir is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        exports_dir = run_dir / "exports"
+        existing = _pick_latest_export(
+            exports_dir,
+            ("published_report_v*.docx", "draft_report_v*.docx"),
+        )
+        if existing is not None and existing.exists():
+            return existing.name, existing.read_bytes()
+        pub_json = _pick_latest_export(exports_dir, ("published_report_v*.json",))
+        draft_json = _pick_latest_export(exports_dir, ("draft_report_v*.json",))
+        meta_file = pub_json or draft_json
+        if meta_file is None:
+            raise KeyError(f"No report exports for run_id: {run_id}")
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        plan_dict = dict(meta.get("plan") or {})
+        if not plan_dict and draft_json is not None and draft_json != meta_file:
+            draft_meta = json.loads(draft_json.read_text(encoding="utf-8"))
+            plan_dict = dict(draft_meta.get("plan") or {})
+        env_disk = LocalIsolatedEnv(run_id=run_id, runs_root=self.runs_root)
+        db_disk = RunDatabase(env_disk)
+        report_version = int(meta.get("report_version") or 1)
+        out_path = export_report_docx(
+            env_disk,
+            db_disk,
+            output_rel_path=f"exports/on_demand_report_v{report_version}.docx",
+            run_id=run_id,
+            brief_dict=dict(meta.get("brief") or {}),
+            plan_dict=plan_dict,
+            plan_version=int(meta.get("plan_version") or 1),
+            report_version=report_version,
+            report_content_sha256=str(meta.get("report_content_sha256") or ""),
+            export_mode=str(meta.get("export_mode") or "internal_review"),
+            analysis_gaps=list(meta.get("analysis_gaps") or []),
+            only_publishable=(pub_json is not None),
+        )
+        return out_path.name, out_path.read_bytes()
+
+    def export_report_json_bytes(self, run_id: str) -> Tuple[str, bytes]:
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is not None:
+            state = sess["last_state"]
+            for key in ("published_report_path", "draft_report_path"):
+                p = state.get(key)
+                if p and Path(p).exists():
+                    path_obj = Path(p)
+                    return path_obj.name, path_obj.read_bytes()
+        run_dir = self._find_run_dir(run_id)
+        if run_dir is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        picked = _pick_latest_export(
+            run_dir / "exports",
+            ("published_report_v*.json", "draft_report_v*.json"),
+        )
+        if picked is not None and picked.exists():
+            return picked.name, picked.read_bytes()
+        raise KeyError(f"No JSON report found for run_id: {run_id}")
+
+    def get_protocol_state(self, run_id: str) -> Dict[str, Any]:
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        out = sess["last_state"]
+        formatted = self._format_response(run_id, out)
+        formatted["report_version"] = out.get("report_version")
+        formatted["report_content_sha256"] = out.get("report_content_sha256")
+        formatted["publish_rejected_reason"] = out.get("publish_rejected_reason")
+        return formatted
+
+    def submit_audit_trail(self, run_id: str, audit_payload: Dict[str, Any]) -> Dict[str, Any]:
+        decisions = {
+            str(item["claim_id"]): {
+                "status": str(item.get("human_review") or "pending"),
+                "comment": str(item.get("reviewer_comment") or ""),
+            }
+            for item in audit_payload.get("claim_decisions", [])
+            if isinstance(item, dict) and item.get("claim_id")
+        }
+        return self.resume_run(
+            run_id,
+            {
+                "report_content_sha256": audit_payload.get("report_content_sha256"),
+                "reviewer_name": audit_payload.get("reviewer_name") or "protocol_reviewer",
+                "export_mode": audit_payload.get("export_mode") or "internal_review",
+                "decisions": decisions,
+            },
+        )
+
+    def close_all(self) -> None:
+        self.protocol_adapter.close()
+        with self._lock:
+            for sess in self._sessions.values():
+                try:
+                    sess["conn"].close()
+                except Exception:
+                    pass
+            self._sessions.clear()
+
+    @staticmethod
+    def _format_response(run_id: str, out: Dict[str, Any]) -> Dict[str, Any]:
+        interrupts = out.get("__interrupt__")
+        if interrupts:
+            first = interrupts[0]
+            payload = first.value if hasattr(first, "value") else first
+            return {"run_id": run_id, "status": "interrupted", "interrupt": payload}
+        return {
+            "run_id": run_id,
+            "status": "completed",
+            "report_status": out.get("report_status"),
+            "published_report_path": out.get("published_report_path"),
+            "published_workbench_path": out.get("published_workbench_path"),
+        }
+
+
+class WorkbenchServer:
+    """Lightweight localhost popup UI server backed by ThreadingHTTPServer."""
+
+    def __init__(
+        self,
+        manager: Optional[WorkflowSessionManager] = None,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+    ) -> None:
+        self.manager = manager or WorkflowSessionManager()
+        self.host = host
+        self.port = port
+        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self, *, background: bool = True) -> tuple[str, int]:
+        manager = self.manager
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _send_json(self, code: int, obj: Any) -> None:
+                body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_html(self, code: int, text: str) -> None:
+                body = text.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_bytes(
+                self,
+                code: int,
+                content_type: str,
+                data: bytes,
+                filename: Optional[str] = None,
+            ) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                if filename:
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="{filename}"',
+                    )
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _send_sse(self, events: List[Tuple[str, Any]]) -> None:
+                chunks: List[str] = []
+                for ev_name, payload in events:
+                    data_str = json.dumps(payload, ensure_ascii=False)
+                    chunks.append(f"event: {ev_name}\ndata: {data_str}\n\n")
+                body = "".join(chunks).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urlparse(self.path)
+                if parsed.path == "/":
+                    self._send_html(HTTPStatus.OK, _WEB_UI_HTML)
+                    return
+                if parsed.path == "/assets/hero_research.png":
+                    asset_file = _ASSETS_DIR / "hero_research.png"
+                    if asset_file.is_file():
+                        self._send_bytes(HTTPStatus.OK, "image/png", asset_file.read_bytes())
+                    else:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Asset not found"})
+                    return
+                if parsed.path == "/ok":
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                    return
+                if parsed.path == "/info":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "version": "0.1.0",
+                            "graphs": {"specaudit": "specaudit"},
+                        },
+                    )
+                    return
+                parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) == 2 and parts == ["api", "runs"]:
+                    self._send_json(HTTPStatus.OK, manager.list_runs())
+                    return
+                if len(parts) == 2 and parts == ["api", "reports"]:
+                    self._send_json(HTTPStatus.OK, manager.list_reports())
+                    return
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "detail":
+                    try:
+                        self._send_json(HTTPStatus.OK, manager.get_run_detail(parts[2]))
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    return
+                if len(parts) == 2 and parts[0] == "threads":
+                    try:
+                        self._send_json(HTTPStatus.OK, manager.protocol_adapter.get_langgraph_thread(parts[1]))
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Thread not found"})
+                    return
+                if len(parts) == 3 and parts[0] == "threads" and parts[2] == "state":
+                    try:
+                        self._send_json(HTTPStatus.OK, manager.protocol_adapter.get_langgraph_thread_state(parts[1]))
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Thread not found"})
+                    return
+                if len(parts) == 3 and parts[0] == "runs" and parts[2] == "workbench":
+                    try:
+                        html_text = manager.get_workbench_html(parts[1])
+                        self._send_html(HTTPStatus.OK, html_text)
+                    except KeyError:
+                        self._send_html(HTTPStatus.NOT_FOUND, "<h1>Run not found</h1>")
+                    return
+                if (
+                    len(parts) == 4
+                    and parts[0] == "runs"
+                    and parts[2] == "export"
+                    and parts[3] == "worksheets.xlsx"
+                ):
+                    try:
+                        fname, payload = manager.export_xlsx_bytes(parts[1])
+                        self._send_bytes(
+                            HTTPStatus.OK,
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            payload,
+                            filename=fname,
+                        )
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    return
+                if (
+                    len(parts) == 4
+                    and parts[0] == "runs"
+                    and parts[2] == "export"
+                    and parts[3] == "report.docx"
+                ):
+                    try:
+                        fname, payload = manager.export_docx_bytes(parts[1])
+                        self._send_bytes(
+                            HTTPStatus.OK,
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            payload,
+                            filename=fname,
+                        )
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    return
+                if (
+                    len(parts) == 4
+                    and parts[0] == "runs"
+                    and parts[2] == "export"
+                    and parts[3] == "report.json"
+                ):
+                    try:
+                        fname, payload = manager.export_report_json_bytes(parts[1])
+                        self._send_bytes(
+                            HTTPStatus.OK,
+                            "application/json; charset=utf-8",
+                            payload,
+                            filename=fname,
+                        )
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    return
+                if (
+                    len(parts) == 5
+                    and parts[:3] == ["api", "protocol", "threads"]
+                    and parts[4] == "state"
+                ):
+                    try:
+                        self._send_json(HTTPStatus.OK, manager.get_protocol_state(parts[3]))
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Thread not found"})
+                    return
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                raw_body = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    data = json.loads(raw_body.decode("utf-8"))
+                except Exception:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON"})
+                    return
+
+                parsed = urlparse(self.path)
+                if parsed.path == "/assistants/search":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        [
+                            {
+                                "assistant_id": "specaudit",
+                                "graph_id": "specaudit",
+                                "config": {},
+                                "metadata": {},
+                                "name": "SpecAudit-Agent",
+                                "created_at": "2026-12-04T00:00:00Z",
+                                "updated_at": "2026-12-04T00:00:00Z",
+                                "version": 1,
+                            }
+                        ],
+                    )
+                    return
+                if parsed.path == "/threads":
+                    try:
+                        thread = manager.protocol_adapter.create_empty_thread(
+                            thread_id=data.get("thread_id"),
+                            metadata=data.get("metadata"),
+                            if_exists=str(data.get("if_exists") or "raise"),
+                        )
+                        self._send_json(HTTPStatus.OK, thread)
+                    except FileExistsError:
+                        self._send_json(HTTPStatus.CONFLICT, {"detail": "Thread already exists"})
+                    return
+                if parsed.path == "/api/start":
+                    raw_req = str(data.get("raw_request") or "")
+                    res = manager.start_run(raw_req, brief_overrides=data.get("brief"))
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+                if parsed.path == "/api/resume":
+                    run_id = str(data.get("run_id") or "")
+                    try:
+                        res = manager.resume_run(run_id, data.get("resume"))
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    return
+                parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) == 4 and parts[0] == "threads" and parts[2] == "runs" and parts[3] == "wait":
+                    try:
+                        res = manager.protocol_adapter.run_thread_wait(
+                            parts[1],
+                            input_data=data.get("input"),
+                            command=data.get("command"),
+                        )
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Thread not found"})
+                    return
+                if len(parts) == 4 and parts[0] == "threads" and parts[2] == "runs" and parts[3] == "stream":
+                    try:
+                        events = manager.protocol_adapter.stream_thread_sse(
+                            parts[1],
+                            input_data=data.get("input"),
+                            command=data.get("command"),
+                        )
+                        self._send_sse(events)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Thread not found"})
+                    return
+                if (
+                    len(parts) == 5
+                    and parts[:3] == ["api", "protocol", "threads"]
+                    and parts[4] == "audit-trail"
+                ):
+                    try:
+                        res = manager.submit_audit_trail(parts[3], data)
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Thread not found"})
+                    return
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        self._httpd = ThreadingHTTPServer((self.host, self.port), _Handler)
+        actual_host, actual_port = self._httpd.server_address[:2]
+        if background:
+            self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+            self._thread.start()
+        else:
+            self._httpd.serve_forever()
+        return str(actual_host), int(actual_port)
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+        self.manager.close_all()
