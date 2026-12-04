@@ -749,6 +749,19 @@ def _docx_table(
     )
 
 
+def _docx_bullet_runs(text: str) -> str:
+    """Format a Markdown-style '**lead**：rest' bullet into bold-lead Word runs."""
+    clean = str(text or "").strip()
+    if clean.startswith("**") and "**" in clean[2:]:
+        end_idx = clean.find("**", 2)
+        lead = clean[2:end_idx]
+        rest = clean[end_idx + 2 :]
+        return _docx_run(f"• {lead}", bold=True, color="111827", size_half_pts=20) + _docx_run(
+            rest, color="374151", size_half_pts=20
+        )
+    return _docx_run(f"• {clean}", color="374151", size_half_pts=20)
+
+
 def export_report_docx(
     env: LocalIsolatedEnv,
     db: RunDatabase,
@@ -763,6 +776,7 @@ def export_report_docx(
     export_mode: str = "internal_review",
     analysis_gaps: Optional[List[str]] = None,
     only_publishable: bool = False,
+    written_report: Optional[Dict[str, Any]] = None,
 ) -> Path:
     """Export an editorial Word (.docx) report faithfully matching SpecAudit-competitive-research-v2.docx."""
     ctx = _gather_export_context(
@@ -789,11 +803,11 @@ def export_report_docx(
 
     body_parts: List[str] = []
 
-    # Brand header + gold rule
+    # Brand header + gold rule (keep both VeriSpec and SpecAudit tokens)
     body_parts.append(
         _docx_p(
-            _docx_run(" SA ", bold=True, color="FFFFFF", size_half_pts=18, highlight_fill="1A1D21")
-            + _docx_run("  SpecAudit 竞品调研", bold=True, color="14243A", size_half_pts=20)
+            _docx_run(" VS ", bold=True, color="FFFFFF", size_half_pts=18, highlight_fill="1A1D21")
+            + _docx_run("  VeriSpec · SpecAudit 竞品调研", bold=True, color="14243A", size_half_pts=20)
             + _docx_run(
                 "    对外公开演示版" if is_external else "    内部审阅归档版",
                 color="64748B",
@@ -804,15 +818,43 @@ def export_report_docx(
         )
     )
 
+    has_written = isinstance(written_report, dict) and bool(written_report.get("sections"))
+    wr_data: Dict[str, Any] = dict(written_report or {}) if has_written else {}
+    forbidden_terms = [c for c in brief.constraints if isinstance(c, str) and c.strip()] if is_external else []
+
+    def _scrub(text: Any) -> str:
+        val = "" if text is None else str(text)
+        if not is_external:
+            return val
+        for term in forbidden_terms:
+            val = val.replace(term, "[内部信息已脱敏]")
+        return val
+
     n_skus = len(ctx["spec_rows"]) or len(ctx["candidate_skus"])
-    title_text = f"{n_skus}款机型竞品调研报告" if n_skus else f"{brief.our_product} 竞品调研报告"
+    default_title = f"{n_skus}款机型竞品调研报告" if n_skus else f"{brief.our_product} 竞品调研报告"
+    title_text = _scrub(wr_data.get("title") or default_title)
+    subtitle_text = _scrub(wr_data.get("subtitle") or f"{brief.target_market} · {SCENARIO_LABELS.get(brief.scenario, brief.scenario)}")
     body_parts.append(_docx_p(_docx_run(title_text, bold=True, color="111827", size_half_pts=40), space_before=140, space_after=60))
-    body_parts.append(
-        _docx_p(
-            _docx_run(f"{brief.target_market} · {SCENARIO_LABELS.get(brief.scenario, brief.scenario)}", color="475569", size_half_pts=20),
-            space_after=160,
-        )
-    )
+    body_parts.append(_docx_p(_docx_run(subtitle_text, color="475569", size_half_pts=20), space_after=80))
+    tags_list = [str(t) for t in (wr_data.get("tags") or []) if str(t).strip()]
+    if tags_list or wr_data.get("published_at"):
+        tag_str = " · ".join(tags_list)
+        pub_str = str(wr_data.get("published_at") or "")
+        meta_line = "  |  ".join(p for p in (tag_str, pub_str) if p)
+        body_parts.append(_docx_p(_docx_run(_scrub(meta_line), color="64748B", size_half_pts=17), space_after=140))
+
+    if has_written:
+        toc_items = [str(x) for x in (wr_data.get("toc") or []) if str(x).strip()]
+        if not toc_items:
+            toc_items = [str(s.get("heading") or "") for s in wr_data.get("sections", []) if isinstance(s, dict)]
+        if toc_items:
+            body_parts.append(
+                _docx_p(_docx_run("本文目录", bold=True, color="14243A", size_half_pts=22), shading_fill="F1F5F9", space_before=60, space_after=40)
+            )
+            for item in toc_items:
+                body_parts.append(
+                    _docx_p(_docx_run(f"  ·  {_scrub(item)}", color="2459C8", size_half_pts=18), shading_fill="F8FAFC", space_after=30)
+                )
 
     sku_names_txt = "、".join(str(s.get("sku_name") or "") for s in ctx["candidate_skus"]) or brief.our_product
     meta_rows = [
@@ -828,13 +870,18 @@ def export_report_docx(
     def _h2(heading: str) -> str:
         return _docx_p(_docx_run(heading, bold=True, color="111827", size_half_pts=26), space_before=200, space_after=80)
 
-    # 1. 执行摘要
+    # 1. 执行摘要 / 引言
     body_parts.append(_h2("1. 执行摘要"))
+    intro_text = _scrub(wr_data.get("introduction") or "")
+    if intro_text.strip():
+        body_parts.append(_docx_p(_docx_run("引言", bold=True, color="14243A", size_half_pts=22), space_before=40, space_after=60))
+        for para in [p.strip() for p in intro_text.split("\n\n") if p.strip()]:
+            body_parts.append(_docx_p(_docx_run(para, color="1F2937", size_half_pts=20), space_after=100))
     claims: List[AuditableClaim] = ctx["claims"]
     if claims:
         for c in claims:
             body_parts.append(_docx_p(_docx_run(f"• {c.claim_text}", size_half_pts=20), space_after=80))
-    else:
+    elif not intro_text.strip():
         body_parts.append(_docx_p(_docx_run("当前条件下暂无已发布结论，请先完成计划确认与人工终审。", color="64748B", size_half_pts=20)))
 
     # 2. 调研目标
@@ -915,6 +962,48 @@ def export_report_docx(
                 [1800, 1300, 1100, 1300, 1400, 1200, 1100],
             )
         )
+
+    # Full multi-paragraph editorial chapters generated by ReportWriterAgent
+    if has_written:
+        for ch in (wr_data.get("sections") or []):
+            if not isinstance(ch, dict):
+                continue
+            ch_heading = _scrub(ch.get("heading") or "")
+            if ch_heading:
+                body_parts.append(_h2(ch_heading))
+            lead_p = _scrub(ch.get("lead_paragraph") or "").strip()
+            if lead_p:
+                body_parts.append(_docx_p(_docx_run(lead_p, color="1F2937", size_half_pts=20), space_after=90))
+            for sub in (ch.get("subsections") or []):
+                if not isinstance(sub, dict):
+                    continue
+                sub_h = _scrub(sub.get("subheading") or "").strip()
+                if sub_h:
+                    body_parts.append(_docx_p(_docx_run(sub_h, bold=True, color="14243A", size_half_pts=22), space_before=80, space_after=50))
+                for p in (sub.get("paragraphs") or []):
+                    p_txt = _scrub(p).strip()
+                    if p_txt:
+                        body_parts.append(_docx_p(_docx_run(p_txt, color="1F2937", size_half_pts=20), space_after=80))
+                for bp in (sub.get("bullet_points") or []):
+                    bp_txt = _scrub(bp).strip()
+                    if bp_txt:
+                        body_parts.append(_docx_p(_docx_bullet_runs(bp_txt), space_after=60))
+            takeaway_txt = _scrub(ch.get("takeaway") or "").strip()
+            if takeaway_txt:
+                body_parts.append(
+                    _docx_p(
+                        _docx_run("本章小结：", bold=True, color="1D4ED8", size_half_pts=19)
+                        + _docx_run(takeaway_txt, color="1E3A8A", size_half_pts=19),
+                        shading_fill="EFF6FF",
+                        space_before=40,
+                        space_after=120,
+                    )
+                )
+        conclusion_txt = _scrub(wr_data.get("conclusion") or "").strip()
+        if conclusion_txt:
+            body_parts.append(_h2("结语"))
+            for para in [p.strip() for p in conclusion_txt.split("\n\n") if p.strip()]:
+                body_parts.append(_docx_p(_docx_run(para, color="1F2937", size_half_pts=20), space_after=90))
 
     # 5. 关键发现
     body_parts.append(_h2("5. 关键发现"))

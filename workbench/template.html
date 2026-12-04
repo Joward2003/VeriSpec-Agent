@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VeriSpec · 证据审阅工作台</title>
+  <title>VeriSpec · 竞品调研报告工作台</title>
   <style>
     :root {
-      --bg: #F4F6F8;
+      --bg: #F4F6F9;
       --surface: #FFFFFF;
       --surface-soft: #F8FAFC;
-      --surface-tint: #EEF3FC;
-      --border: #D9E0E8;
-      --border-strong: #C2CDD9;
+      --surface-tint: #EFF6FF;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
       --ink: #14243A;
       --ink-2: #334155;
       --muted: #64748B;
@@ -26,12 +26,12 @@
       --red: #B91C1C;
       --red-bg: #FEF2F2;
       --red-bd: #FECACA;
-      --rail-w: 208px;
+      --rail-w: 204px;
       --header-h: 56px;
       --footer-h: 52px;
-      --radius: 8px;
-      --shadow-sm: 0 1px 2px rgba(20, 36, 58, 0.05);
-      --shadow-md: 0 8px 24px rgba(20, 36, 58, 0.10);
+      --radius: 10px;
+      --shadow-sm: 0 1px 3px rgba(20, 36, 58, 0.05);
+      --shadow-md: 0 10px 26px rgba(20, 36, 58, 0.12);
     }
 
     * { box-sizing: border-box; }
@@ -41,7 +41,7 @@
       color: var(--ink);
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
       font-size: 13px;
-      line-height: 1.5;
+      line-height: 1.6;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -51,6 +51,7 @@
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
     button { font: inherit; cursor: pointer; }
     input, textarea { font: inherit; }
+    .hidden { display: none !important; }
 
     /* Global Fixed Top Header (56px) */
     .topbar {
@@ -168,14 +169,14 @@
     .status-pill.rejected { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
     .mode-pill {
       font-size: 11px;
-      padding: 3px 8px;
+      padding: 3px 9px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--muted);
     }
 
-    /* Main 3-Column Shell */
+    /* Main Shell */
     .shell {
       flex: 1 1 auto;
       min-height: 0;
@@ -183,7 +184,7 @@
       overflow: hidden;
     }
 
-    /* Collapsible Left Rail (208px <-> 64px) */
+    /* Collapsible Left Rail (204px <-> 64px) */
     .left-rail {
       width: var(--rail-w);
       flex: 0 0 var(--rail-w);
@@ -232,8 +233,8 @@
       border: 1px solid transparent;
       background: transparent;
       color: var(--ink-2);
-      border-radius: 7px;
-      padding: 8px 10px;
+      border-radius: 8px;
+      padding: 9px 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -250,12 +251,7 @@
       font-weight: 700;
     }
     .rail-nav-left { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
-    .rail-icon {
-      width: 20px;
-      text-align: center;
-      flex-shrink: 0;
-      font-size: 13px;
-    }
+    .rail-icon { width: 20px; text-align: center; flex-shrink: 0; font-size: 13px; }
     .rail-count {
       font-size: 11px;
       padding: 1px 7px;
@@ -286,29 +282,33 @@
     }
     .rail-meta-line { margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-    /* Center + Right Split Workspace */
+    /* Workspace Layout: Report-First Single Column by Default, Split Only in Audit Tab */
     .workspace {
       flex: 1 1 auto;
       min-width: 0;
-      display: grid;
-      grid-template-columns: minmax(430px, 1.05fr) minmax(380px, 0.95fr);
       min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr;
       overflow: hidden;
     }
+    .workspace.with-snapshot {
+      grid-template-columns: minmax(430px, 1.05fr) minmax(380px, 0.95fr);
+    }
 
-    /* Middle Column: Claims / Matrix / Summary */
     .center-pane {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      border-right: 1px solid var(--border);
       background: var(--bg);
+    }
+    .workspace.with-snapshot .center-pane {
+      border-right: 1px solid var(--border);
     }
     .center-toolbar {
       flex: 0 0 auto;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
-      padding: 10px 16px;
+      padding: 10px 18px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -317,7 +317,7 @@
     }
     .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .filter-pill {
-      padding: 4px 10px;
+      padding: 4px 11px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface);
@@ -330,24 +330,153 @@
       border-color: var(--ink);
       color: #FFFFFF;
     }
-    .kbd-hint { font-size: 11px; color: var(--muted); }
-    .kbd {
-      display: inline-block;
-      padding: 0 5px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      background: var(--surface-soft);
-      font-size: 10px;
-      color: var(--ink-2);
-    }
 
     .center-scroll {
       flex: 1 1 auto;
       overflow-y: auto;
-      padding: 14px 16px 24px;
+      padding: 20px 24px 32px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 14px;
+    }
+
+    /* Centered Editorial Report Reader (Default Full-Width View) */
+    .report-container {
+      width: min(940px, 100%);
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .report-hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 26px;
+      box-shadow: var(--shadow-sm);
+      border-top: 4px solid var(--cobalt);
+    }
+    .report-hero h1 {
+      margin: 6px 0 8px;
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--ink);
+      line-height: 1.3;
+    }
+    .report-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .meta-cell {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .meta-k { font-size: 11px; color: var(--muted); }
+    .meta-v { font-size: 13px; font-weight: 700; color: var(--ink); margin-top: 2px; }
+
+    /* Magazine-grade Editorial Article Typography & Charts */
+    .article-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 28px;
+      box-shadow: var(--shadow-sm);
+    }
+    .article-toc {
+      margin: 0 0 20px;
+      padding: 14px 18px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .article-toc-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--ink);
+      margin-bottom: 8px;
+    }
+    .article-toc-links {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 6px 14px;
+    }
+    .article-toc-links a {
+      font-size: 13px;
+      color: var(--cobalt);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .article-toc-links a:hover { text-decoration: underline; }
+    .article-prose p {
+      margin: 0 0 12px;
+      font-size: 15px;
+      line-height: 1.85;
+      color: var(--ink-2);
+    }
+    .chapter-block {
+      padding: 20px 0;
+      border-top: 1px solid var(--border);
+    }
+    .chapter-heading {
+      margin: 0 0 10px;
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+    }
+    .chapter-lead {
+      font-size: 15px;
+      line-height: 1.82;
+      color: var(--ink);
+      margin: 0 0 12px;
+      font-weight: 500;
+    }
+    .subsec-heading {
+      margin: 14px 0 8px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .chapter-bullets {
+      margin: 8px 0 12px;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .chapter-bullets li {
+      font-size: 14.5px;
+      line-height: 1.8;
+      color: var(--ink-2);
+    }
+    .chapter-takeaway {
+      margin-top: 14px;
+      padding: 11px 15px;
+      border-radius: 8px;
+      background: #EFF6FF;
+      border-left: 4px solid var(--cobalt);
+      font-size: 13.5px;
+      line-height: 1.7;
+      color: #1E3A8A;
+    }
+    .chart-figure {
+      margin: 14px 0;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .chart-caption {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
     }
 
     /* Cards & Claim Rows */
@@ -358,22 +487,22 @@
       box-shadow: var(--shadow-sm);
     }
     .card-hd {
-      padding: 10px 14px;
+      padding: 11px 16px;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
     }
-    .card-title { font-size: 13px; font-weight: 700; color: var(--ink); }
-    .card-sub { font-size: 11px; color: var(--muted); }
-    .card-bd { padding: 12px 14px; }
+    .card-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+    .card-sub { font-size: 12px; color: var(--muted); }
+    .card-bd { padding: 14px 16px; }
 
     .claim-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 12px 14px;
+      padding: 14px 16px;
       box-shadow: var(--shadow-sm);
       cursor: pointer;
       transition: border-color 120ms ease, box-shadow 120ms ease;
@@ -388,16 +517,16 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
       flex-wrap: wrap;
     }
-    .claim-id { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .claim-id { font-size: 12px; color: var(--muted); font-weight: 600; }
     .badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .badge {
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 2px 8px;
+      padding: 2px 9px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 600;
@@ -413,14 +542,20 @@
     .badge.bad { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
 
     .claim-stmt {
-      font-size: 13px;
-      font-weight: 600;
+      font-size: 14px;
+      font-weight: 700;
       color: var(--ink);
+      margin-bottom: 6px;
+      line-height: 1.55;
+    }
+    .claim-impact {
+      font-size: 12px;
+      color: var(--ink-2);
       margin-bottom: 8px;
+      line-height: 1.55;
     }
     .src-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
     .src-chip {
-      position: relative;
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -431,6 +566,7 @@
       color: var(--cobalt);
       font-size: 11px;
       font-weight: 600;
+      text-decoration: none;
     }
     .src-chip:hover { background: #DCE7FB; }
     .src-chip.active { background: var(--cobalt); color: #FFFFFF; border-color: var(--cobalt); }
@@ -439,12 +575,12 @@
     .ws-box {
       margin-top: 8px;
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: 7px;
       background: var(--surface-soft);
       overflow: hidden;
     }
     .ws-summary {
-      padding: 7px 10px;
+      padding: 8px 11px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -456,7 +592,7 @@
       width: 100%;
       text-align: left;
     }
-    .ws-detail { padding: 8px 10px; border-top: 1px solid var(--border); font-size: 12px; display: none; }
+    .ws-detail { padding: 9px 11px; border-top: 1px solid var(--border); font-size: 12px; display: none; }
     .ws-box.open .ws-detail { display: block; }
     .ws-pre {
       margin: 6px 0 0;
@@ -475,9 +611,9 @@
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
-      padding-top: 6px;
+      padding-top: 8px;
       border-top: 1px dashed var(--border);
-      margin-top: 6px;
+      margin-top: 8px;
     }
     .action-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
     .btn-sm {
@@ -527,42 +663,34 @@
     }
     .comment-input:focus { outline: none; border-color: var(--cobalt); }
 
-    /* Recommendations & 5-stage Context */
+    /* Recommendations & 5-Stage Narrative */
     .rec-item {
-      padding: 10px 12px;
+      padding: 11px 13px;
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: 8px;
       margin-bottom: 8px;
       background: var(--surface-soft);
     }
-    .rec-item.blocked {
-      border-color: var(--amber-bd);
-      background: var(--amber-bg);
-    }
+    .rec-item.blocked { border-color: var(--amber-bd); background: var(--amber-bg); }
     .rec-item:last-child { margin-bottom: 0; }
-    .narrative-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 8px;
-      font-size: 12px;
-    }
+    .narrative-grid { display: grid; grid-template-columns: 1fr; gap: 8px; font-size: 13px; }
     .narrative-item {
-      padding: 8px 10px;
-      border-radius: 6px;
+      padding: 10px 12px;
+      border-radius: 8px;
       background: var(--surface-soft);
       border: 1px solid var(--border);
     }
-    .narrative-k { font-weight: 700; color: var(--ink); margin-bottom: 2px; }
+    .narrative-k { font-weight: 700; color: var(--ink); margin-bottom: 3px; }
 
-    /* Spec Parameter Matrix Table (Elicit Style) */
+    /* Spec Parameter Matrix Table */
     .matrix-wrap { overflow-x: auto; }
     table.matrix {
       width: 100%;
       border-collapse: collapse;
-      font-size: 12px;
+      font-size: 13px;
     }
     table.matrix th, table.matrix td {
-      padding: 7px 9px;
+      padding: 9px 10px;
       border-bottom: 1px solid var(--border);
       text-align: left;
       white-space: nowrap;
@@ -571,11 +699,11 @@
       background: var(--surface-soft);
       color: var(--muted);
       font-weight: 700;
-      font-size: 11px;
+      font-size: 12px;
     }
     table.matrix tr:hover td { background: #F8FAFF; }
 
-    /* Right Column: Standalone Snapshot Reader */
+    /* Right Column: Optional Webpage Snapshot Reader (Visible Only in Audit Tab) */
     .right-pane {
       display: flex;
       flex-direction: column;
@@ -620,17 +748,8 @@
       align-items: baseline;
       gap: 8px;
     }
-    .snapshot-frame-wrap {
-      flex: 1 1 auto;
-      min-height: 0;
-      background: #FFFFFF;
-    }
-    #snapshot-frame {
-      width: 100%;
-      height: 100%;
-      border: 0;
-      display: block;
-    }
+    .snapshot-frame-wrap { flex: 1 1 auto; min-height: 0; background: #FFFFFF; }
+    #snapshot-frame { width: 100%; height: 100%; border: 0; display: block; }
 
     /* Bottom Fixed Action Footer */
     .footer-bar {
@@ -646,12 +765,7 @@
       z-index: 25;
     }
     .footer-status { font-size: 12px; color: var(--muted); }
-    .footer-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      position: relative;
-    }
+    .footer-actions { display: flex; align-items: center; gap: 10px; position: relative; }
     .btn-outline {
       padding: 7px 14px;
       border-radius: 7px;
@@ -703,16 +817,14 @@
     .menu-item:hover { background: var(--surface-tint); color: var(--cobalt); }
     .menu-item-sub { font-size: 11px; color: var(--muted); }
 
-    .hidden { display: none !important; }
-
     @media (max-width: 1024px) {
       body { overflow: auto; }
-      .workspace { grid-template-columns: 1fr; overflow: visible; }
+      .workspace.with-snapshot { grid-template-columns: 1fr; overflow: visible; }
       .right-pane { min-height: 460px; border-top: 1px solid var(--border); }
     }
 
     @media print {
-      .topbar, .left-rail, .center-toolbar, .footer-bar, .action-btns, .taxonomy-row, .comment-input {
+      .topbar, .left-rail, .center-toolbar, .footer-bar, .action-btns, .taxonomy-row, .comment-input, .right-pane {
         display: none !important;
       }
       body, .shell, .workspace, .center-pane, .center-scroll {
@@ -721,13 +833,12 @@
         display: block !important;
         background: #FFFFFF !important;
       }
-      .right-pane { display: none !important; }
-      .claim-card, .card { break-inside: avoid; box-shadow: none; margin-bottom: 10px; }
+      .claim-card, .card, .report-hero { break-inside: avoid; box-shadow: none; margin-bottom: 10px; }
     }
   </style>
 </head>
 <body>
-  <!-- Fixed 56px Global Header -->
+  <!-- Fixed 56px Global Header with VeriSpec SVG Logo -->
   <header class="topbar">
     <div class="topbar-left">
       <div class="brand-lockup" aria-label="VeriSpec">
@@ -740,7 +851,7 @@
         <span class="brand-name">VeriSpec</span>
       </div>
       <span class="brand-divider"></span>
-      <span class="phase-title">证据审阅</span>
+      <span class="phase-title" id="topbar-phase">研究报告</span>
       <span class="run-subtitle" id="header-run-subtitle">—</span>
     </div>
 
@@ -751,27 +862,27 @@
       <span class="step-sep">→</span>
       <span class="step-item done"><span class="step-dot">✓</span>执行</span>
       <span class="step-sep">→</span>
-      <span class="step-item active"><span class="step-dot">4</span>审阅</span>
+      <span class="step-item active"><span class="step-dot">4</span>报告</span>
     </nav>
 
     <div class="topbar-right">
-      <span class="mode-pill mono" id="header-mode-badge">—</span>
+      <span class="mode-pill" id="header-mode-badge">内部完整版</span>
       <span class="status-pill pending" id="header-status-pill">待审阅</span>
     </div>
   </header>
 
   <div class="shell">
     <!-- Collapsible Left Rail -->
-    <aside class="left-rail" aria-label="视图导航">
+    <aside class="left-rail" aria-label="报告导航">
       <div class="rail-top">
         <div class="rail-head">
           <span class="rail-brand">VeriSpec</span>
           <button type="button" class="rail-toggle" id="rail-toggle-btn" title="折叠/展开导航 ([)">⇄</button>
         </div>
 
-        <button type="button" class="rail-nav-btn active" data-nav="claims">
-          <span class="rail-nav-left"><span class="rail-icon">☑</span><span class="rail-label">结论审阅</span></span>
-          <span class="rail-count" id="nav-claims-count">0</span>
+        <button type="button" class="rail-nav-btn active" data-nav="report">
+          <span class="rail-nav-left"><span class="rail-icon">≡</span><span class="rail-label">研究报告</span></span>
+          <span class="rail-count" id="nav-report-count">0</span>
         </button>
 
         <button type="button" class="rail-nav-btn" data-nav="matrix">
@@ -779,90 +890,118 @@
           <span class="rail-count" id="nav-matrix-count">0</span>
         </button>
 
-        <button type="button" class="rail-nav-btn" data-nav="narrative">
-          <span class="rail-nav-left"><span class="rail-icon">≡</span><span class="rail-label">五段式摘要</span></span>
-          <span class="rail-count" id="nav-ws-count">0</span>
+        <button type="button" class="rail-nav-btn" data-nav="audit">
+          <span class="rail-nav-left"><span class="rail-icon">☑</span><span class="rail-label">终审与溯源</span></span>
+          <span class="rail-count" id="nav-claims-count">0</span>
         </button>
       </div>
 
       <div class="rail-bottom">
         <div class="rail-meta-detail">
-          <div class="rail-meta-line mono" id="rail-run-id">run_id: —</div>
-          <div class="rail-meta-line tabular" id="rail-versions">Plan v1 · Report v1</div>
-          <div class="rail-meta-line mono" id="rail-sha">sha256: —</div>
+          <div class="rail-meta-line" id="rail-versions">计划第 1 版 · 报告第 1 版</div>
+          <div class="rail-meta-line mono" id="rail-run-id">会话：—</div>
         </div>
       </div>
     </aside>
 
-    <!-- Middle + Right 2-Pane Audit Area -->
-    <main class="workspace">
+    <!-- Main Area: Full-Width Report by Default; Split Snapshot Pane Only in '终审与溯源' -->
+    <main class="workspace" id="main-workspace">
       <section class="center-pane">
-        <div class="center-toolbar">
+        <!-- Toolbar shown in Audit view -->
+        <div class="center-toolbar hidden" id="audit-toolbar">
           <div class="filter-pills" id="claim-filters">
             <button type="button" class="filter-pill active" data-filter="all">全部 <span class="tabular" id="f-all">0</span></button>
             <button type="button" class="filter-pill" data-filter="pending">待审 <span class="tabular" id="f-pending">0</span></button>
             <button type="button" class="filter-pill" data-filter="approved">已批 <span class="tabular" id="f-approved">0</span></button>
             <button type="button" class="filter-pill" data-filter="issues">需调整 <span class="tabular" id="f-issues">0</span></button>
           </div>
-          <span class="kbd-hint"><span class="kbd">j</span>/<span class="kbd">k</span> 切换结论 · <span class="kbd">[</span> 折叠导航</span>
+          <span class="card-sub">点击右侧任意信源可对照网页原文高亮</span>
         </div>
 
         <div class="center-scroll">
-          <!-- View 1: Claims & Cascading Recommendations -->
-          <div id="view-claims">
-            <div id="claims-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+          <!-- Default View 1: Clean Full-Width Chinese Research Report -->
+          <div id="view-report" class="report-container">
+            <div class="report-hero" id="report-hero-box"></div>
 
-            <div class="card" style="margin-top:12px;">
-              <div class="card-hd">
-                <span class="card-title">行动建议（级联门禁）</span>
-                <span class="card-sub" id="rec-summary-hint">前置结论未全数批准时自动降级阻断</span>
-              </div>
-              <div class="card-bd" id="recommendations-box"></div>
-            </div>
+            <div id="written-article-box" class="article-card hidden"></div>
 
-            <div class="card" style="margin-top:12px;">
+            <div class="card">
               <div class="card-hd">
                 <span class="card-title">五段式决策脉络</span>
                 <span class="card-sub" id="scenario-chip">—</span>
               </div>
-              <div class="card-bd" id="narrative-preview"></div>
+              <div class="card-bd" id="narrative-report-box"></div>
+            </div>
+
+            <div class="card" id="matrix-section">
+              <div class="card-hd">
+                <span class="card-title">核心参数对比矩阵</span>
+                <span class="card-sub">同口径官方规格汇总</span>
+              </div>
+              <div class="card-bd matrix-wrap" id="report-matrix-box"></div>
+            </div>
+
+            <div class="card" id="claims-section">
+              <div class="card-hd">
+                <span class="card-title">核心分析结论</span>
+                <span class="card-sub">逐条绑定原始信源与核算依据</span>
+              </div>
+              <div class="card-bd" id="report-claims-box" style="display:flex;flex-direction:column;gap:10px;"></div>
+            </div>
+
+            <div class="card" id="recs-section">
+              <div class="card-hd">
+                <span class="card-title">决策行动建议</span>
+                <span class="card-sub">基于已核查结论给出</span>
+              </div>
+              <div class="card-bd" id="report-recs-box"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd">
+                <span class="card-title">量化核算底稿</span>
+                <span class="card-sub">确定性计算公式与样本明细</span>
+              </div>
+              <div class="card-bd" id="worksheets-full"></div>
+            </div>
+
+            <div class="card" id="sources-section">
+              <div class="card-hd">
+                <span class="card-title">权威信源清单</span>
+                <span class="card-sub">可点击查看原始出处</span>
+              </div>
+              <div class="card-bd" id="report-sources-box"></div>
             </div>
           </div>
 
-          <!-- View 2: Elicit-style Spec Matrix -->
-          <div id="view-matrix" class="hidden">
+          <!-- View 2: Standalone Spec Matrix -->
+          <div id="view-matrix" class="report-container hidden">
             <div class="card">
               <div class="card-hd">
                 <span class="card-title">参数对比矩阵</span>
-                <span class="card-sub">点击信源编号可在右侧打开对应网页快照</span>
+                <span class="card-sub">点击信源编号可在“终审与溯源”中对照网页原文</span>
               </div>
               <div class="card-bd matrix-wrap" id="matrix-table-box"></div>
             </div>
           </div>
 
-          <!-- View 3: Five-Stage Summary & Calculation Ledger -->
-          <div id="view-narrative" class="hidden">
-            <div class="card">
-              <div class="card-hd">
-                <span class="card-title">五段式决策脉络</span>
-                <span class="card-sub" id="narrative-mode-hint">—</span>
-              </div>
-              <div class="card-bd" id="narrative-full"></div>
-            </div>
+          <!-- View 3: L3 Audit & Optional Split Snapshot Reader -->
+          <div id="view-audit" class="hidden">
+            <div id="claims-list" style="display:flex;flex-direction:column;gap:10px;"></div>
 
             <div class="card" style="margin-top:12px;">
               <div class="card-hd">
-                <span class="card-title">核算底稿与公式台账</span>
-                <span class="card-sub">Python 确定性计算链路</span>
+                <span class="card-title">行动建议（级联门禁）</span>
+                <span class="card-sub">前置结论未全数批准时自动降级阻断</span>
               </div>
-              <div class="card-bd" id="worksheets-full"></div>
+              <div class="card-bd" id="recommendations-box"></div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Standalone Right Column: Webpage Snapshot Reader -->
-      <section class="right-pane" aria-label="网页快照原文">
+      <!-- Standalone Right Column: Webpage Snapshot Reader (Visible ONLY when '终审与溯源' tab is active) -->
+      <section class="right-pane hidden" id="snapshot-pane" aria-label="网页快照原文">
         <div class="snapshot-bar">
           <div class="snapshot-meta">
             <div class="snapshot-title">
@@ -876,7 +1015,7 @@
 
         <div class="quote-banner" id="quote-banner">
           <strong style="flex-shrink:0;">定位引文：</strong>
-          <span id="quote-preview-text">请在左侧选择一条包含逐字引文的结论或参数来源。</span>
+          <span id="quote-preview-text">请在左侧选择一条包含逐字引文的结论。</span>
         </div>
 
         <div class="snapshot-frame-wrap">
@@ -888,24 +1027,24 @@
 
   <!-- Clean 2-Button Fixed Footer -->
   <footer class="footer-bar">
-    <div class="footer-status" id="footer-audit-summary">正在统计审阅进度…</div>
+    <div class="footer-status" id="footer-audit-summary">正在汇总报告数据…</div>
     <div class="footer-actions">
-      <button type="button" class="btn-outline" id="export-xlsx-btn">导出底稿</button>
+      <button type="button" class="btn-outline" id="export-xlsx-btn">导出 Excel 底稿</button>
 
       <div style="position:relative;">
         <button type="button" class="btn-primary" id="export-report-toggle">导出报告 ▾</button>
         <div class="export-menu" id="export-menu">
           <button type="button" class="menu-item" id="export-docx-btn">
-            <span>导出 Word 报告 (.docx)</span>
-            <span class="menu-item-sub">含执行摘要、参数矩阵、可视化图表与审阅尾注</span>
+            <span>导出 Word 正式报告 (.docx)</span>
+            <span class="menu-item-sub">含执行摘要、参数矩阵、图表与信源附录</span>
           </button>
           <button type="button" class="menu-item" id="export-pdf-btn">
             <span>打印 / 另存为 PDF</span>
-            <span class="menu-item-sub">调用系统排版视图输出可读报告</span>
+            <span class="menu-item-sub">输出整洁排版版报告</span>
           </button>
           <button type="button" class="menu-item" id="export-audit-trail-btn">
             <span>导出审阅记录 (audit_trail.json)</span>
-            <span class="menu-item-sub">用于 CLI 复核门禁与正式发布</span>
+            <span class="menu-item-sub">用于离线复核与正式发布提交</span>
           </button>
         </div>
       </div>
@@ -928,6 +1067,29 @@
         if (ws && ws.worksheet_id) wsById[ws.worksheet_id] = ws;
       });
 
+      const SCENARIO_ZH = {
+        feature_launch: "功能上线评估",
+        new_product_pitch: "新品立项策划",
+        post_launch_review: "上市后产品复盘"
+      };
+      const CLAIM_TYPE_ZH = {
+        fact: "事实核查",
+        metric: "量化指标",
+        inference: "综合研判"
+      };
+      const ACTION_TAG_ZH = {
+        Keep: "建议保留",
+        Improve: "建议优化",
+        Avoid: "风险规避",
+        Investigate: "待深入核查"
+      };
+      const METRIC_NAME_ZH = {
+        sku_price_diff: "同口径官方首发价差",
+        within_sample_support_120hz_ltpo: "120Hz LTPO 高刷支持占比",
+        battery_mah_range_summary: "电池容量梯度分布",
+        voc_heavy_load_heat_rate: "重负载发热反馈提及率"
+      };
+
       const taxonomyTags = ["证据不足", "口径冲突", "原文不符"];
       const reviewState = {
         claims: {},
@@ -935,8 +1097,30 @@
         activeSourceId: null,
         activeQuote: "",
         filter: "all",
-        nav: "claims"
+        nav: "report"
       };
+
+      function getClaimText(c) {
+        return (c && (c.claim_text || c.statement)) ? String(c.claim_text || c.statement) : "";
+      }
+      function getClaimSpans(c) {
+        if (!c) return [];
+        if (Array.isArray(c.evidence_spans)) return c.evidence_spans;
+        if (Array.isArray(c.source_bindings)) return c.source_bindings;
+        return [];
+      }
+      function getRecText(rec) {
+        return (rec && (rec.recommendation_text || rec.text)) ? String(rec.recommendation_text || rec.text) : "";
+      }
+      function getRecDeps(rec) {
+        if (!rec) return [];
+        if (Array.isArray(rec.supporting_claim_ids)) return rec.supporting_claim_ids;
+        if (Array.isArray(rec.based_on_claim_ids)) return rec.based_on_claim_ids;
+        return [];
+      }
+      function isSemSupported(ver) {
+        return Boolean(ver && (ver.semantic_support === "supported" || ver.semantic_support === true));
+      }
 
       const existingReviews = {};
       if (data.audit_trail && Array.isArray(data.audit_trail.claim_decisions)) {
@@ -958,7 +1142,7 @@
         reviewState.claims[c.claim_id] = {
           claim_id: c.claim_id,
           claim_version: Number(c.claim_version || 1),
-          statement: c.statement,
+          statement: getClaimText(c),
           decision: ["approved", "rejected", "revision_requested"].includes(initialDecision) ? initialDecision : "pending",
           comment: initialComment,
           taxonomy: prev && prev.taxonomy ? prev.taxonomy : ""
@@ -978,7 +1162,7 @@
         return claims.every((c) => {
           const st = reviewState.claims[c.claim_id];
           const ver = c.verification || {};
-          return st && st.decision === "approved" && (ver.source_exists && ver.quote_exact_match) && ver.semantic_support;
+          return st && st.decision === "approved" && (ver.source_exists && ver.quote_exact_match) && Boolean(ver.semantic_support) && isSemSupported(ver);
         });
       }
 
@@ -1008,15 +1192,16 @@
 
       function renderHeaderAndMeta() {
         const brief = data.brief || {};
-        const titleParts = [brief.our_product, brief.scenario, brief.target_market].filter(Boolean);
-        document.getElementById("header-run-subtitle").textContent = titleParts.join(" · ") || (data.run_id || "");
-        document.getElementById("header-mode-badge").textContent = `${data.export_mode || "internal_review"} · v${data.report_version || 1}`;
-        document.getElementById("rail-run-id").textContent = `run_id: ${data.run_id || "—"}`;
-        document.getElementById("rail-versions").textContent = `Plan v${data.plan_version || 1} · Report v${data.report_version || 1}`;
-        document.getElementById("rail-sha").textContent = `sha256: ${(data.report_content_sha256 || "").slice(0, 14) || "—"}`;
+        const scenZh = SCENARIO_ZH[brief.scenario] || brief.scenario || "竞品调研";
+        const titleParts = [brief.our_product, scenZh, brief.target_market].filter(Boolean);
+        document.getElementById("header-run-subtitle").textContent = titleParts.join(" · ") || "智能竞品研究报告";
+        const modeLabel = (data.export_mode === "external_demo") ? "对外脱敏版" : "内部完整版";
+        document.getElementById("header-mode-badge").textContent = `${modeLabel} · 第 ${data.report_version || 1} 版`;
+        document.getElementById("rail-run-id").textContent = `会话：${data.run_id || "—"}`;
+        document.getElementById("rail-versions").textContent = `研究计划第 ${data.plan_version || 1} 版 · 报告第 ${data.report_version || 1} 版`;
+        document.getElementById("nav-report-count").textContent = String(claims.length);
         document.getElementById("nav-claims-count").textContent = String(claims.length);
         document.getElementById("nav-matrix-count").textContent = String(specMatrix.length);
-        document.getElementById("nav-ws-count").textContent = String(worksheets.length);
 
         const pill = document.getElementById("header-status-pill");
         const approvedCount = claims.filter((c) => reviewState.claims[c.claim_id]?.decision === "approved").length;
@@ -1031,16 +1216,399 @@
 
         if (computePublishable()) {
           pill.className = "status-pill approved";
-          pill.textContent = "已达标可发布";
+          pill.textContent = "已核准发布";
         } else if (rejectedCount > 0 || revCount > 0) {
           pill.className = "status-pill rejected";
           pill.textContent = "需退回或复核";
         } else {
           pill.className = "status-pill pending";
-          pill.textContent = `待审阅 (${approvedCount}/${claims.length})`;
+          pill.textContent = claims.length ? `待终审 (${approvedCount}/${claims.length})` : "已生成";
         }
         document.getElementById("footer-audit-summary").textContent =
-          `已批准 ${approvedCount}/${claims.length} 条结论 · 参数矩阵 ${specMatrix.length} 机型 · 核算底稿 ${worksheets.length} 项`;
+          `覆盖 ${specMatrix.length} 款机型 · ${claims.length} 条分析结论 · ${worksheets.length} 项量化底稿`;
+      }
+
+      function buildMatrixTableHtml(enableSnapshotClick) {
+        if (!specMatrix.length) {
+          return `<div class="card-sub">暂无规格矩阵数据。</div>`;
+        }
+        return `
+          <table class="matrix">
+            <thead>
+              <tr>
+                <th>机型</th>
+                <th>定位角色</th>
+                <th>官方起售价</th>
+                <th>内存 / 存储</th>
+                <th>屏幕刷新与 LTPO</th>
+                <th>电池 / 快充</th>
+                <th>出处</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${specMatrix.map((row) => {
+                const sid = row.evidence_id || "";
+                const meta = evidenceMeta[sid] || {};
+                const link = meta.original_url || "#";
+                return `
+                <tr>
+                  <td><strong>${escapeHtml(row.sku_name || "—")}</strong></td>
+                  <td>${escapeHtml(row.role || "—")}</td>
+                  <td class="tabular">${row.price_cny != null ? "¥" + escapeHtml(row.price_cny) : "—"}</td>
+                  <td class="tabular">${escapeHtml(row.ram_gb || "—")}GB / ${escapeHtml(row.storage_gb || "—")}GB</td>
+                  <td class="tabular">${escapeHtml(row.display_refresh_hz || "—")}Hz · ${row.supports_ltpo === true ? "支持 LTPO" : (row.supports_ltpo === false ? "不支持" : "—")}</td>
+                  <td class="tabular">${escapeHtml(row.battery_mah || "—")}mAh / ${escapeHtml(row.charging_w || "—")}W</td>
+                  <td>
+                    ${enableSnapshotClick
+                      ? `<button type="button" class="src-chip matrix-src" data-src="${escapeHtml(sid)}">${escapeHtml(meta.domain || sid || "—")}</button>`
+                      : (link && /^https?:\/\//i.test(link)
+                          ? `<a class="src-chip" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(meta.domain || "查看来源")} ↗</a>`
+                          : `<span class="card-sub">${escapeHtml(meta.domain || sid || "—")}</span>`)
+                    }
+                  </td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+
+      function formatInlineArticleText(raw) {
+        const safe = escapeHtml(raw || "");
+        return safe
+          .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+          .replace(/\[(src_[a-zA-Z0-9_]+)\]/g, (_m, sid) =>
+            `<button type="button" class="src-chip article-src-jump" data-src="${escapeHtml(sid)}" style="padding:1px 7px;margin:0 2px;vertical-align:baseline;">${escapeHtml(sid)}</button>`
+          );
+      }
+
+      function buildChartSvgHtml(chartKey) {
+        if (!chartKey) return "";
+        if (chartKey === "price_comparison") {
+          const items = specMatrix.filter((r) => typeof r.price_cny === "number" && r.price_cny > 0);
+          if (!items.length) return "";
+          const maxP = Math.max(...items.map((i) => i.price_cny));
+          const minP = Math.min(...items.map((i) => i.price_cny));
+          const h = 44 + items.length * 42;
+          const bars = items.map((item, idx) => {
+            const y = 26 + idx * 42;
+            const w = Math.max(24, Math.round((item.price_cny / maxP) * 340));
+            const fill = item.price_cny === minP ? "#D97706" : "#2459C8";
+            return `
+              <text x="12" y="${y + 18}" font-size="12" font-weight="700" fill="#0F172A">${escapeHtml(item.sku_name)}</text>
+              <rect x="155" y="${y + 4}" width="${w}" height="22" rx="5" fill="${fill}"></rect>
+              <text x="${165 + w}" y="${y + 19}" font-size="12" font-weight="700" fill="#334155">¥${escapeHtml(item.price_cny)}</text>
+            `;
+          }).join("");
+          return `
+            <figure class="chart-figure">
+              <svg viewBox="0 0 600 ${h}" width="100%" role="img" aria-label="同口径官方首发价对比图">
+                ${bars}
+              </svg>
+              <figcaption class="chart-caption">图：入选对照机型同版本官方首发价格对比（琥珀色标注最低门槛价）</figcaption>
+            </figure>
+          `;
+        }
+        if (chartKey === "battery_charging") {
+          const items = specMatrix.filter((r) => typeof r.battery_mah === "number" || typeof r.charging_w === "number");
+          if (!items.length) return "";
+          const maxB = Math.max(5000, ...items.map((i) => Number(i.battery_mah || 0)));
+          const maxW = Math.max(100, ...items.map((i) => Number(i.charging_w || 0)));
+          const h = 48 + items.length * 52;
+          const bars = items.map((item, idx) => {
+            const y = 32 + idx * 52;
+            const bVal = Number(item.battery_mah || 0);
+            const wVal = Number(item.charging_w || 0);
+            const bw = bVal ? Math.max(16, Math.round((bVal / maxB) * 300)) : 0;
+            const cw = wVal ? Math.max(16, Math.round((wVal / maxW) * 300)) : 0;
+            return `
+              <text x="12" y="${y + 16}" font-size="12" font-weight="700" fill="#0F172A">${escapeHtml(item.sku_name)}</text>
+              ${bw ? `<rect x="155" y="${y}" width="${bw}" height="15" rx="4" fill="#2459C8"></rect><text x="${163 + bw}" y="${y + 12}" font-size="11" fill="#1D4ED8">${bVal} mAh</text>` : ""}
+              ${cw ? `<rect x="155" y="${y + 20}" width="${cw}" height="15" rx="4" fill="#0F766E"></rect><text x="${163 + cw}" y="${y + 32}" font-size="11" fill="#0F766E">${wVal} W</text>` : ""}
+            `;
+          }).join("");
+          return `
+            <figure class="chart-figure">
+              <svg viewBox="0 0 600 ${h}" width="100%" role="img" aria-label="电池容量与快充对比图">
+                <rect x="155" y="6" width="12" height="10" rx="2" fill="#2459C8"/><text x="172" y="15" font-size="11" fill="#475569">电池容量 (mAh)</text>
+                <rect x="275" y="6" width="12" height="10" rx="2" fill="#0F766E"/><text x="292" y="15" font-size="11" fill="#475569">标注有线快充 (W)</text>
+                ${bars}
+              </svg>
+              <figcaption class="chart-caption">图：电池容量与有线快充规格横向对比</figcaption>
+            </figure>
+          `;
+        }
+        if (chartKey === "spec_coverage") {
+          const total = Math.max(1, specMatrix.length);
+          const ltpoCount = specMatrix.filter((r) => r.supports_ltpo === true).length;
+          const highHzCount = specMatrix.filter((r) => Number(r.display_refresh_hz || 0) >= 120).length;
+          const ltpoW = Math.round((ltpoCount / total) * 340);
+          const hzW = Math.round((highHzCount / total) * 340);
+          return `
+            <figure class="chart-figure">
+              <svg viewBox="0 0 600 105" width="100%" role="img" aria-label="屏幕刷新与 LTPO 普及率图">
+                <text x="12" y="34" font-size="12" font-weight="700" fill="#0F172A">120Hz 高刷覆盖</text>
+                <rect x="155" y="19" width="340" height="20" rx="5" fill="#E2E8F0"/>
+                <rect x="155" y="19" width="${hzW}" height="20" rx="5" fill="#2459C8"/>
+                <text x="505" y="34" font-size="12" font-weight="700" fill="#1D4ED8">${highHzCount} / ${total}</text>
+                <text x="12" y="76" font-size="12" font-weight="700" fill="#0F172A">LTPO 自适应支持</text>
+                <rect x="155" y="61" width="340" height="20" rx="5" fill="#E2E8F0"/>
+                <rect x="155" y="61" width="${ltpoW}" height="20" rx="5" fill="#16A34A"/>
+                <text x="505" y="76" font-size="12" font-weight="700" fill="#15803D">${ltpoCount} / ${total}</text>
+              </svg>
+              <figcaption class="chart-caption">图：样本机型 120Hz 高刷新率与 LTPO 硬件支持度统计</figcaption>
+            </figure>
+          `;
+        }
+        if (chartKey === "voc_sentiment") {
+          const evVals = Object.values(evidenceMeta);
+          const specN = evVals.filter((e) => e.source_type === "official_spec" || e.source_type === "spec").length;
+          const labN = evVals.filter((e) => e.source_type === "lab_test").length;
+          const revN = evVals.filter((e) => ["review", "ecommerce_review", "community_post"].includes(e.source_type)).length;
+          const verifiedN = claims.filter((c) => {
+            const v = c.verification || {};
+            return v.source_exists && v.quote_exact_match && isSemSupported(v);
+          }).length;
+          const bars = [
+            { label: "官方规格信源", val: specN, color: "#2459C8" },
+            { label: "第三方实测信源", val: labN, color: "#0F766E" },
+            { label: "社区与用户口碑", val: revN, color: "#D97706" },
+            { label: "已核验分析结论", val: verifiedN, color: "#16A34A" }
+          ];
+          const maxV = Math.max(1, ...bars.map((b) => b.val));
+          const svgRows = bars.map((b, i) => {
+            const y = 20 + i * 32;
+            const w = b.val ? Math.max(16, Math.round((b.val / maxV) * 320)) : 4;
+            return `
+              <text x="12" y="${y + 15}" font-size="12" font-weight="700" fill="#0F172A">${b.label}</text>
+              <rect x="155" y="${y + 2}" width="${w}" height="18" rx="4" fill="${b.color}"/>
+              <text x="${165 + w}" y="${y + 15}" font-size="12" font-weight="700" fill="#334155">${b.val} 条</text>
+            `;
+          }).join("");
+          return `
+            <figure class="chart-figure">
+              <svg viewBox="0 0 600 155" width="100%" role="img" aria-label="信源类型与可审计结论分布图">
+                ${svgRows}
+              </svg>
+              <figcaption class="chart-caption">图：入库信源构成与 L1/L2 可审计结论通过分布</figcaption>
+            </figure>
+          `;
+        }
+        return "";
+      }
+
+      function renderWrittenArticle(wr) {
+        const box = document.getElementById("written-article-box");
+        if (!box) return;
+        if (!wr || !Array.isArray(wr.sections) || !wr.sections.length) {
+          box.classList.add("hidden");
+          box.innerHTML = "";
+          return;
+        }
+        box.classList.remove("hidden");
+        const tagsHtml = (wr.tags || []).map((t) => `<span class="badge l1">${escapeHtml(t)}</span>`).join("");
+        const tocHtml = (wr.toc && wr.toc.length ? wr.toc : wr.sections.map((s) => s.heading)).map((h, idx) =>
+          `<a href="#chapter-${idx}">${escapeHtml(h)}</a>`
+        ).join("");
+        const introHtml = String(wr.introduction || "").split(/\n\n+/).filter((p) => p.trim()).map((p) =>
+          `<p>${formatInlineArticleText(p)}</p>`
+        ).join("");
+        const chaptersHtml = wr.sections.map((sec, idx) => {
+          const subsHtml = (sec.subsections || []).map((sub) => {
+            const pHtml = (sub.paragraphs || []).map((p) => `<p>${formatInlineArticleText(p)}</p>`).join("");
+            const bHtml = (sub.bullet_points || []).length
+              ? `<ul class="chapter-bullets">${sub.bullet_points.map((bp) => `<li>${formatInlineArticleText(bp)}</li>`).join("")}</ul>`
+              : "";
+            return `
+              <div>
+                ${sub.subheading ? `<h4 class="subsec-heading">${escapeHtml(sub.subheading)}</h4>` : ""}
+                <div class="article-prose">${pHtml}</div>
+                ${bHtml}
+              </div>
+            `;
+          }).join("");
+          const chartHtml = buildChartSvgHtml(sec.chart_key);
+          return `
+            <section class="chapter-block" id="chapter-${idx}">
+              <h2 class="chapter-heading">${escapeHtml(sec.heading || "")}</h2>
+              ${sec.lead_paragraph ? `<p class="chapter-lead">${formatInlineArticleText(sec.lead_paragraph)}</p>` : ""}
+              ${chartHtml}
+              ${subsHtml}
+              ${sec.takeaway ? `<div class="chapter-takeaway"><strong>本章小结：</strong>${formatInlineArticleText(sec.takeaway)}</div>` : ""}
+            </section>
+          `;
+        }).join("");
+        const conclusionHtml = String(wr.conclusion || "").split(/\n\n+/).filter((p) => p.trim()).map((p) =>
+          `<p>${formatInlineArticleText(p)}</p>`
+        ).join("");
+
+        box.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">${tagsHtml}</div>
+            ${wr.published_at ? `<span class="card-sub">${escapeHtml(wr.published_at)}</span>` : ""}
+          </div>
+          ${wr.subtitle ? `<div style="font-size:13px;color:var(--muted);margin-bottom:14px;">${escapeHtml(wr.subtitle)}</div>` : ""}
+          <nav class="article-toc" aria-label="本文目录">
+            <div class="article-toc-title">本文目录</div>
+            <div class="article-toc-links">
+              ${tocHtml}
+              <a href="#matrix-section">核心参数对比矩阵</a>
+              <a href="#sources-section">权威信源清单</a>
+            </div>
+          </nav>
+          ${introHtml ? `<section style="margin-bottom:16px;"><h2 class="chapter-heading" style="margin-top:0;">引言</h2><div class="article-prose">${introHtml}</div></section>` : ""}
+          ${chaptersHtml}
+          ${conclusionHtml ? `<section class="chapter-block"><h2 class="chapter-heading">结语</h2><div class="article-prose">${conclusionHtml}</div></section>` : ""}
+        `;
+
+        box.querySelectorAll(".article-src-jump").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const sid = btn.getAttribute("data-src");
+            if (!sid) return;
+            switchNav("audit");
+            openSourceSnapshot(sid, "");
+          });
+        });
+      }
+
+      function renderDefaultReportView() {
+        const brief = data.brief || {};
+        const sec = data.report_sections || {};
+        const wr = sec.written_report || data.written_report || null;
+        const bi = sec.business_impact || {};
+        const gaps = Array.isArray(data.analysis_gaps) ? data.analysis_gaps : [];
+        const scenZh = SCENARIO_ZH[brief.scenario] || brief.scenario || "竞品调研";
+        const heroTitle = (wr && wr.title)
+          ? wr.title
+          : (brief.our_product ? `${brief.our_product} 竞品深度调研报告` : "智能手机竞品调研分析报告");
+        const heroSub = (wr && wr.subtitle) ? wr.subtitle : (sec.executive_summary || brief.core_decision || "");
+
+        document.getElementById("report-hero-box").innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="badge l1">${escapeHtml(scenZh)}</span>
+            <span class="card-sub">${data.export_mode === "external_demo" ? "对外脱敏正式版" : "内部评审版"} · 第 ${escapeHtml(data.report_version || 1)} 版</span>
+          </div>
+          <h1>${escapeHtml(heroTitle)}</h1>
+          <div style="font-size:13px;color:var(--ink-2);">${escapeHtml(heroSub)}</div>
+          <div class="report-meta-grid">
+            <div class="meta-cell"><div class="meta-k">基准机型</div><div class="meta-v">${escapeHtml(brief.our_product || "—")}</div></div>
+            <div class="meta-cell"><div class="meta-k">目标市场</div><div class="meta-v">${escapeHtml(brief.target_market || "中国大陆")}</div></div>
+            <div class="meta-cell"><div class="meta-k">核心决策问题</div><div class="meta-v">${escapeHtml(brief.core_decision || "—")}</div></div>
+            <div class="meta-cell"><div class="meta-k">样本与结论规模</div><div class="meta-v tabular">${specMatrix.length} 款机型 · ${claims.length} 条结论</div></div>
+          </div>
+        `;
+
+        renderWrittenArticle(wr);
+
+        const compNames = Array.isArray(sec.comparison_set)
+          ? sec.comparison_set.map((item) => (typeof item === "string" ? item : (item && item.sku_name ? `${item.sku_name}（${item.role || "对照"}）` : ""))).filter(Boolean).join("、")
+          : (brief.our_product || "—");
+        const narrativeItems = [
+          { k: "一、核心决策目标", v: brief.core_decision || sec.executive_summary || "—" },
+          { k: "二、业务场景聚焦", v: bi.scenario_focus || scenZh },
+          { k: "三、对比样本范围", v: compNames || "—" },
+          { k: "四、核心结论摘要", v: sec.executive_summary || "暂无可发布摘要" },
+          { k: "五、口径缺口与风险提示", v: gaps.length ? gaps.join("；") : "本次采集与核算未发现显著数据缺口。" }
+        ];
+        document.getElementById("scenario-chip").textContent = scenZh;
+        document.getElementById("narrative-report-box").innerHTML = `<div class="narrative-grid">${narrativeItems.map((it) => `
+          <div class="narrative-item">
+            <div class="narrative-k">${escapeHtml(it.k)}</div>
+            <div style="color:var(--ink-2);">${escapeHtml(it.v)}</div>
+          </div>
+        `).join("")}</div>`;
+
+        document.getElementById("report-matrix-box").innerHTML = buildMatrixTableHtml(false);
+
+        const reportClaimsBox = document.getElementById("report-claims-box");
+        if (!claims.length) {
+          reportClaimsBox.innerHTML = `<div class="card-sub">当前暂无生成可验证结论（可能因缺少在线检索密钥或可用网页正文）。</div>`;
+        } else {
+          reportClaimsBox.innerHTML = claims.map((c, idx) => {
+            const ver = c.verification || {};
+            const ws = c.worksheet_id ? wsById[c.worksheet_id] : null;
+            const spans = getClaimSpans(c);
+            const exactOk = Boolean(ver.source_exists && ver.quote_exact_match);
+            const semOk = isSemSupported(ver);
+            const typeLabel = CLAIM_TYPE_ZH[c.claim_type] || "分析结论";
+            const trustLabel = (exactOk && semOk) ? "证据与语义已核验" : "待进一步复核";
+            return `
+              <div style="padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-soft);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                  <strong style="font-size:12px;color:var(--cobalt);">结论 ${idx + 1} · ${escapeHtml(typeLabel)}</strong>
+                  <span class="badge ${exactOk && semOk ? "ok" : "warn"}">${escapeHtml(trustLabel)}</span>
+                </div>
+                <div class="claim-stmt">${escapeHtml(getClaimText(c))}</div>
+                ${c.business_impact ? `<div class="claim-impact"><strong>业务影响：</strong>${escapeHtml(c.business_impact)}</div>` : ""}
+                ${ws ? `<div style="font-size:12px;color:var(--ink-2);margin-bottom:6px;"><strong>量化依据（${escapeHtml(METRIC_NAME_ZH[ws.metric_name] || ws.metric_name)}）：</strong><span class="tabular">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></div>` : ""}
+                <div class="src-chips" style="margin-bottom:0;">
+                  ${spans.map((b) => {
+                    const sid = b.evidence_id || b.source_id || "";
+                    const meta = evidenceMeta[sid] || {};
+                    const url = meta.original_url || "";
+                    const label = meta.sku_name ? `${meta.sku_name} · ${meta.domain || sid}` : (meta.domain || sid);
+                    return url && /^https?:\/\//i.test(url)
+                      ? `<a class="src-chip" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)} ↗</a>`
+                      : `<span class="src-chip">${escapeHtml(label)}</span>`;
+                  }).join("")}
+                </div>
+              </div>
+            `;
+          }).join("");
+        }
+
+        const reportRecsBox = document.getElementById("report-recs-box");
+        if (!recommendations.length) {
+          reportRecsBox.innerHTML = `<div class="card-sub">暂无可发布的行动建议。</div>`;
+        } else {
+          reportRecsBox.innerHTML = recommendations.map((rec, idx) => `
+            <div class="rec-item">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                <strong style="font-size:12px;color:var(--cobalt);">建议 ${idx + 1} · ${escapeHtml(ACTION_TAG_ZH[rec.action_tag] || "优化建议")}</strong>
+                <span class="badge ${rec.publishable === false ? "warn" : "ok"}">${rec.publishable === false ? "待前置结论批准" : "已关联有效证据"}</span>
+              </div>
+              <div style="font-size:13px;font-weight:600;color:var(--ink);">${escapeHtml(getRecText(rec))}</div>
+              ${rec.expected_benefit ? `<div class="card-sub" style="margin-top:4px;"><strong>预期收益：</strong>${escapeHtml(rec.expected_benefit)}</div>` : ""}
+              ${rec.tradeoffs ? `<div class="card-sub" style="margin-top:2px;"><strong>风险与权衡：</strong>${escapeHtml(rec.tradeoffs)}</div>` : ""}
+            </div>
+          `).join("");
+        }
+
+        const wsBox = document.getElementById("worksheets-full");
+        if (!worksheets.length) {
+          wsBox.innerHTML = `<div class="card-sub">暂无量化核算底稿。</div>`;
+        } else {
+          wsBox.innerHTML = worksheets.map((ws) => `
+            <div class="narrative-item" style="margin-bottom:8px;">
+              <div class="narrative-k">${escapeHtml(METRIC_NAME_ZH[ws.metric_name] || ws.metric_name || ws.worksheet_id)} · <span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></div>
+              <div class="mono" style="font-size:11px;color:var(--muted);">计算公式：${escapeHtml(ws.formula || "—")}</div>
+              <div style="margin-top:4px;font-size:12px;color:var(--ink-2);">${escapeHtml(ws.canonical_statement || "—")}</div>
+            </div>
+          `).join("");
+        }
+
+        const sourcesBox = document.getElementById("report-sources-box");
+        const evIds = Object.keys(evidenceMeta);
+        if (!evIds.length) {
+          sourcesBox.innerHTML = `<div class="card-sub">暂无已采集的权威信源。</div>`;
+        } else {
+          sourcesBox.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;">${evIds.map((sid) => {
+            const m = evidenceMeta[sid] || {};
+            const url = m.original_url || "";
+            return `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;border:1px solid var(--border);border-radius:7px;background:var(--surface-soft);flex-wrap:wrap;">
+                <div>
+                  <strong>${escapeHtml(m.sku_name || sid)}</strong>
+                  <span class="card-sub"> · ${escapeHtml(m.domain || "权威来源")}</span>
+                  ${m.published_at ? `<span class="card-sub"> · 发布日期 ${escapeHtml(m.published_at)}</span>` : ""}
+                </div>
+                ${url && /^https?:\/\//i.test(url)
+                  ? `<a class="src-chip" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">查看原网页 ↗</a>`
+                  : `<span class="card-sub">离线存档</span>`}
+              </div>
+            `;
+          }).join("")}</div>`;
+        }
       }
 
       function getFilteredClaims() {
@@ -1127,11 +1695,10 @@
         reviewState.activeSourceId = sourceId;
         reviewState.activeQuote = quoteText || "";
         const meta = evidenceMeta[sourceId] || {};
-        document.getElementById("active-source-badge").textContent = sourceId;
+        document.getElementById("active-source-badge").textContent = meta.sku_name ? `${meta.sku_name}` : sourceId;
         const domainParts = [
           meta.domain || "离线快照",
-          meta.sku_name ? `对象: ${meta.sku_name}` : "",
-          meta.captured_at ? `采集: ${String(meta.captured_at).slice(0, 10)}` : ""
+          meta.captured_at ? `采集日期: ${String(meta.captured_at).slice(0, 10)}` : ""
         ].filter(Boolean);
         document.getElementById("snapshot-domain-line").textContent = domainParts.join(" · ");
 
@@ -1152,7 +1719,7 @@
           highlightInSnapshot(quoteText);
         };
         frame.srcdoc = html;
-        renderClaims();
+        renderAuditClaims();
       }
 
       function refreshRecommendations() {
@@ -1162,27 +1729,27 @@
           return;
         }
         const allValid = computePublishable();
-        box.innerHTML = recommendations.map((rec) => {
-          const deps = Array.isArray(rec.based_on_claim_ids) ? rec.based_on_claim_ids : [];
+        box.innerHTML = recommendations.map((rec, idx) => {
+          const deps = getRecDeps(rec);
           const blockedBy = deps.filter((cid) => reviewState.claims[cid]?.decision !== "approved");
           const isBlocked = blockedBy.length > 0 || !allValid;
           return `
             <div class="rec-item ${isBlocked ? "blocked" : ""}">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
-                <strong class="mono" style="font-size:11px;color:var(--ink-2);">${escapeHtml(rec.rec_id || "rec")}</strong>
+                <strong style="font-size:12px;color:var(--ink-2);">行动建议 ${idx + 1} · ${escapeHtml(ACTION_TAG_ZH[rec.action_tag] || "优化建议")}</strong>
                 <span class="badge ${isBlocked ? "warn" : "ok"}">${isBlocked ? "已门禁降级（待前置批准）" : "可随报告发布"}</span>
               </div>
-              <div style="font-size:13px;color:var(--ink);">${escapeHtml(rec.text || "")}</div>
+              <div style="font-size:13px;color:var(--ink);">${escapeHtml(getRecText(rec))}</div>
               <div class="card-sub" style="margin-top:4px;">
-                依赖结论：${deps.length ? deps.map(escapeHtml).join(", ") : "全局"}
-                ${blockedBy.length ? ` · 阻塞项：${blockedBy.map(escapeHtml).join(", ")}` : ""}
+                关联结论数：${deps.length}
+                ${blockedBy.length ? ` · 未批准项数：${blockedBy.length}` : ""}
               </div>
             </div>
           `;
         }).join("");
       }
 
-      function renderClaims() {
+      function renderAuditClaims() {
         const container = document.getElementById("claims-list");
         const visible = getFilteredClaims();
         if (!visible.length) {
@@ -1192,39 +1759,40 @@
           return;
         }
 
-        container.innerHTML = visible.map((c) => {
+        container.innerHTML = visible.map((c, idx) => {
           const st = reviewState.claims[c.claim_id] || { decision: "pending", comment: "", taxonomy: "" };
           const ver = c.verification || {};
-          const level = String(c.confidence_level || "L3").toUpperCase();
-          const levelCls = level === "L1" ? "l1" : level === "L2" ? "l2" : "l3";
-          const levelLabel = (level === "L1" || level === "L2") ? `${level} 已核实` : "L3 待审阅";
           const exactOk = Boolean(ver.source_exists && ver.quote_exact_match);
-          const semOk = Boolean(ver.semantic_support);
-          const bindings = Array.isArray(c.source_bindings) ? c.source_bindings : [];
+          const semOk = Boolean(ver.semantic_support) && isSemSupported(ver);
+          const spans = getClaimSpans(c);
           const ws = c.worksheet_id ? wsById[c.worksheet_id] : null;
           const isSelected = reviewState.selectedClaimId === c.claim_id;
           const needsIssueReason = st.decision === "revision_requested" || st.decision === "rejected";
+          const levelLabel = (exactOk && semOk) ? "核验通过" : "待人工复核";
+          const typeLabel = CLAIM_TYPE_ZH[c.claim_type] || "分析结论";
 
           return `
             <article class="claim-card ${isSelected ? "selected" : ""}" data-claim-id="${escapeHtml(c.claim_id)}">
               <div class="claim-top">
-                <span class="claim-id mono">${escapeHtml(c.claim_id)} · ${escapeHtml(c.claim_type || "fact")}</span>
+                <span class="claim-id">结论 ${idx + 1} · ${escapeHtml(typeLabel)}</span>
                 <div class="badges">
-                  <span class="badge ${levelCls}">${escapeHtml(levelLabel)}</span>
+                  <span class="badge ${exactOk && semOk ? "l2" : "l3"}">${escapeHtml(levelLabel)}</span>
                   <span class="badge ${exactOk ? "ok" : "warn"}">${exactOk ? "引文一致" : "待核对引文"}</span>
                   <span class="badge ${semOk ? "ok" : "warn"}">${semOk ? "语义支持" : "语义待复核"}</span>
                 </div>
               </div>
 
-              <div class="claim-stmt">${escapeHtml(c.statement || "")}</div>
+              <div class="claim-stmt">${escapeHtml(getClaimText(c))}</div>
+              ${c.business_impact ? `<div class="claim-impact">${escapeHtml(c.business_impact)}</div>` : ""}
 
               <div class="src-chips">
-                ${bindings.map((b) => {
-                  const sid = b.source_id || "";
-                  const domain = (evidenceMeta[sid] && evidenceMeta[sid].domain) ? ` · ${evidenceMeta[sid].domain}` : "";
+                ${spans.map((b) => {
+                  const sid = b.evidence_id || b.source_id || "";
+                  const meta = evidenceMeta[sid] || {};
+                  const domain = meta.domain ? ` · ${meta.domain}` : "";
                   const isAct = reviewState.activeSourceId === sid;
                   return `<button type="button" class="src-chip ${isAct ? "active" : ""}" data-src="${escapeHtml(sid)}" data-quote="${escapeHtml(b.exact_quote || "")}" title="${escapeHtml(b.exact_quote || "查看快照")}">
-                    <span class="mono">${escapeHtml(sid)}</span><span>${escapeHtml(domain)}</span>
+                    <span>${escapeHtml(meta.sku_name || sid)}${escapeHtml(domain)}</span>
                   </button>`;
                 }).join("")}
               </div>
@@ -1232,12 +1800,12 @@
               ${ws ? `
                 <div class="ws-box" data-ws-box="${escapeHtml(ws.worksheet_id)}">
                   <button type="button" class="ws-summary">
-                    <span>核算底稿 · ${escapeHtml(ws.metric_name || ws.worksheet_id)}：<span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></span>
-                    <span class="mono" style="font-size:11px;color:var(--muted);">${escapeHtml(ws.formula || "")} ▾</span>
+                    <span>量化依据 · ${escapeHtml(METRIC_NAME_ZH[ws.metric_name] || ws.metric_name || ws.worksheet_id)}：<span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></span>
+                    <span class="mono" style="font-size:11px;color:var(--muted);">展开公式 ▾</span>
                   </button>
                   <div class="ws-detail">
                     <div><strong>口径结论：</strong>${escapeHtml(ws.canonical_statement || "—")}</div>
-                    <div style="margin-top:4px;"><strong>输入样本：</strong><span class="mono tabular">${escapeHtml(JSON.stringify(ws.input_records || []))}</span></div>
+                    <div style="margin-top:4px;"><strong>公式：</strong><span class="mono">${escapeHtml(ws.formula || "—")}</span></div>
                     ${ws.script_source ? `<pre class="ws-pre mono">${escapeHtml(ws.script_source)}</pre>` : ""}
                   </div>
                 </div>
@@ -1259,7 +1827,7 @@
                 </div>
               ` : ""}
 
-              <input type="text" class="comment-input" data-comment-id="${escapeHtml(c.claim_id)}" value="${escapeHtml(st.comment || "")}" placeholder="填写审阅批注或退回说明（将写入 audit_trail.json）">
+              <input type="text" class="comment-input" data-comment-id="${escapeHtml(c.claim_id)}" value="${escapeHtml(st.comment || "")}" placeholder="填写审阅批注或退回说明">
             </article>
           `;
         }).join("");
@@ -1270,10 +1838,11 @@
             if (e.target.closest("button, input")) return;
             reviewState.selectedClaimId = cid;
             const c = claims.find((item) => item.claim_id === cid);
-            if (c && c.source_bindings && c.source_bindings[0]) {
-              openSourceSnapshot(c.source_bindings[0].source_id, c.source_bindings[0].exact_quote || "");
+            const firstSpan = getClaimSpans(c)[0];
+            if (firstSpan) {
+              openSourceSnapshot(firstSpan.evidence_id || firstSpan.source_id, firstSpan.exact_quote || "");
             } else {
-              renderClaims();
+              renderAuditClaims();
             }
           });
 
@@ -1297,7 +1866,7 @@
               e.stopPropagation();
               const act = btn.getAttribute("data-act");
               reviewState.claims[cid].decision = act;
-              renderClaims();
+              renderAuditClaims();
             });
           });
 
@@ -1306,7 +1875,7 @@
               e.stopPropagation();
               const tag = btn.getAttribute("data-tax");
               reviewState.claims[cid].taxonomy = (reviewState.claims[cid].taxonomy === tag) ? "" : tag;
-              renderClaims();
+              renderAuditClaims();
             });
           });
 
@@ -1322,96 +1891,32 @@
         renderHeaderAndMeta();
       }
 
-      function renderMatrix() {
+      function renderStandaloneMatrix() {
         const box = document.getElementById("matrix-table-box");
-        if (!specMatrix.length) {
-          box.innerHTML = `<div class="card-sub">暂无规格矩阵数据。</div>`;
-          return;
-        }
-        box.innerHTML = `
-          <table class="matrix">
-            <thead>
-              <tr>
-                <th>机型</th>
-                <th>角色</th>
-                <th>起售价 (CNY)</th>
-                <th>内存 / 存储</th>
-                <th>屏幕 / LTPO</th>
-                <th>电池 / 快充</th>
-                <th>溯源信源</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${specMatrix.map((row) => `
-                <tr>
-                  <td><strong>${escapeHtml(row.sku_name || "—")}</strong></td>
-                  <td>${escapeHtml(row.role || "—")}</td>
-                  <td class="tabular">¥${escapeHtml(row.price_cny != null ? row.price_cny : "—")}</td>
-                  <td class="tabular">${escapeHtml(row.ram_gb || "—")}GB / ${escapeHtml(row.storage_gb || "—")}GB</td>
-                  <td class="tabular">${escapeHtml(row.display_refresh_hz || "—")}Hz · ${row.supports_ltpo ? "支持 LTPO" : "非 LTPO"}</td>
-                  <td class="tabular">${escapeHtml(row.battery_mah || "—")}mAh / ${escapeHtml(row.charging_w || "—")}W</td>
-                  <td>
-                    <button type="button" class="src-chip matrix-src" data-src="${escapeHtml(row.evidence_id || "")}">
-                      <span class="mono">${escapeHtml(row.evidence_id || "—")}</span>
-                    </button>
-                  </td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        `;
+        box.innerHTML = buildMatrixTableHtml(true);
         box.querySelectorAll(".matrix-src").forEach((btn) => {
           btn.addEventListener("click", () => {
+            switchNav("audit");
             openSourceSnapshot(btn.getAttribute("data-src"), "");
           });
         });
       }
 
-      function renderNarrative() {
-        const brief = data.brief || {};
-        const sec = data.report_sections || {};
-        const bi = sec.business_impact || {};
-        const gaps = Array.isArray(data.analysis_gaps) ? data.analysis_gaps : [];
-        const items = [
-          { k: "1. 研究背景与核心决策", v: brief.core_decision || sec.executive_summary || "—" },
-          { k: "2. 业务场景聚焦", v: bi.scenario_focus || brief.scenario || "—" },
-          { k: "3. 选品范围", v: Array.isArray(sec.comparison_set) ? sec.comparison_set.join(" · ") : (brief.our_product || "—") },
-          { k: "4. 核心摘要", v: sec.executive_summary || "—" },
-          { k: "5. 待核查缺口与风险提示", v: gaps.length ? gaps.join("；") : "当前未发现显著数据缺口。" }
-        ];
-        const html = `<div class="narrative-grid">${items.map((it) => `
-          <div class="narrative-item">
-            <div class="narrative-k">${escapeHtml(it.k)}</div>
-            <div style="color:var(--ink-2);">${escapeHtml(it.v)}</div>
-          </div>
-        `).join("")}</div>`;
-        document.getElementById("scenario-chip").textContent = brief.scenario || "通用研究";
-        document.getElementById("narrative-mode-hint").textContent = `${data.export_mode || "internal_review"} · ${brief.target_market || "默认市场"}`;
-        document.getElementById("narrative-preview").innerHTML = html;
-        document.getElementById("narrative-full").innerHTML = html;
-
-        const wsBox = document.getElementById("worksheets-full");
-        if (!worksheets.length) {
-          wsBox.innerHTML = `<div class="card-sub">暂无核算底稿。</div>`;
-        } else {
-          wsBox.innerHTML = worksheets.map((ws) => `
-            <div class="narrative-item" style="margin-bottom:8px;">
-              <div class="narrative-k">${escapeHtml(ws.metric_name || ws.worksheet_id)} · <span class="tabular" style="color:var(--cobalt);">${escapeHtml(ws.result)} ${escapeHtml(ws.unit || "")}</span></div>
-              <div class="mono" style="font-size:11px;color:var(--muted);">公式：${escapeHtml(ws.formula || "—")}</div>
-              <div style="margin-top:4px;">${escapeHtml(ws.canonical_statement || "—")}</div>
-            </div>
-          `).join("");
-        }
-      }
-
       function switchNav(navName) {
         reviewState.nav = navName;
+        const titles = { report: "研究报告", matrix: "参数矩阵", audit: "终审与溯源" };
+        document.getElementById("topbar-phase").textContent = titles[navName] || "研究报告";
         document.querySelectorAll(".rail-nav-btn").forEach((btn) => {
           btn.classList.toggle("active", btn.getAttribute("data-nav") === navName);
         });
-        document.getElementById("view-claims").classList.toggle("hidden", navName !== "claims");
+        document.getElementById("view-report").classList.toggle("hidden", navName !== "report");
         document.getElementById("view-matrix").classList.toggle("hidden", navName !== "matrix");
-        document.getElementById("view-narrative").classList.toggle("hidden", navName !== "narrative");
+        document.getElementById("view-audit").classList.toggle("hidden", navName !== "audit");
+        document.getElementById("audit-toolbar").classList.toggle("hidden", navName !== "audit");
+
+        const showSplit = navName === "audit";
+        document.getElementById("main-workspace").classList.toggle("with-snapshot", showSplit);
+        document.getElementById("snapshot-pane").classList.toggle("hidden", !showSplit);
       }
 
       function downloadBase64File(b64, filename, mime) {
@@ -1454,11 +1959,10 @@
         btn.addEventListener("click", () => {
           reviewState.filter = btn.getAttribute("data-filter");
           document.querySelectorAll("#claim-filters .filter-pill").forEach((p) => p.classList.toggle("active", p === btn));
-          renderClaims();
+          renderAuditClaims();
         });
       });
 
-      // Wire Export Footer (2-button layout + Report dropdown)
       const menu = document.getElementById("export-menu");
       document.getElementById("export-report-toggle").addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1471,19 +1975,18 @@
         if (dl.xlsx_b64) {
           downloadBase64File(
             dl.xlsx_b64,
-            dl.xlsx_filename || `SpecAudit_worksheets_${data.run_id || "draft"}.xlsx`,
+            dl.xlsx_filename || `VeriSpec_worksheets_${data.run_id || "draft"}.xlsx`,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           );
           return;
         }
-        const rows = ["claim_id,statement,decision,sources"].concat(
+        const rows = ["结论编号,结论内容,审阅结论"].concat(
           claims.map((c) => {
             const st = reviewState.claims[c.claim_id] || {};
-            const srcs = (c.source_bindings || []).map((b) => b.source_id).join("|");
-            return `"${(c.claim_id || "").replace(/"/g, '""')}","${(c.statement || "").replace(/"/g, '""')}","${st.decision || "pending"}","${srcs}"`;
+            return `"${(c.claim_id || "").replace(/"/g, '""')}","${getClaimText(c).replace(/"/g, '""')}","${st.decision || "pending"}"`;
           })
         );
-        downloadTextFile("\uFEFF" + rows.join("\n"), `SpecAudit_worksheets_${data.run_id || "draft"}.csv`, "text/csv;charset=utf-8");
+        downloadTextFile("\uFEFF" + rows.join("\n"), `VeriSpec_worksheets_${data.run_id || "draft"}.csv`, "text/csv;charset=utf-8");
       });
 
       document.getElementById("export-docx-btn").addEventListener("click", () => {
@@ -1492,7 +1995,7 @@
         if (dl.docx_b64) {
           downloadBase64File(
             dl.docx_b64,
-            dl.docx_filename || `SpecAudit_report_${data.run_id || "draft"}.docx`,
+            dl.docx_filename || `VeriSpec_report_${data.run_id || "draft"}.docx`,
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           );
           return;
@@ -1515,39 +2018,22 @@
         );
       });
 
-      // Keyboard Shortcuts (j/k navigate claims, [ toggle rail)
       document.addEventListener("keydown", (e) => {
         if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
-        if (e.key === "[") {
-          document.body.classList.toggle("rail-collapsed");
-        } else if (e.key === "j" || e.key === "k") {
-          const visible = getFilteredClaims();
-          if (!visible.length) return;
-          const idx = visible.findIndex((c) => c.claim_id === reviewState.selectedClaimId);
-          const nextIdx = e.key === "j" ? Math.min(visible.length - 1, idx + 1) : Math.max(0, idx - 1);
-          const nextClaim = visible[nextIdx];
-          if (nextClaim) {
-            reviewState.selectedClaimId = nextClaim.claim_id;
-            const firstSrc = nextClaim.source_bindings && nextClaim.source_bindings[0];
-            if (firstSrc) {
-              openSourceSnapshot(firstSrc.source_id, firstSrc.exact_quote || "");
-            } else {
-              renderClaims();
-            }
-          }
-        }
+        if (e.key === "[") document.body.classList.toggle("rail-collapsed");
       });
 
       window.__specAudit = { buildCurrentAuditTrail, refreshRecommendations, openSourceSnapshot };
 
-      renderClaims();
-      renderMatrix();
-      renderNarrative();
-      if (claims[0] && claims[0].source_bindings && claims[0].source_bindings[0]) {
-        openSourceSnapshot(claims[0].source_bindings[0].source_id, claims[0].source_bindings[0].exact_quote || "");
+      renderHeaderAndMeta();
+      renderDefaultReportView();
+      renderStandaloneMatrix();
+      renderAuditClaims();
+      const firstSpan = getClaimSpans(claims[0])[0];
+      if (firstSpan) {
+        openSourceSnapshot(firstSpan.evidence_id || firstSpan.source_id, firstSpan.exact_quote || "");
       } else if (Object.keys(snapshots).length) {
-        const firstId = Object.keys(snapshots)[0];
-        openSourceSnapshot(firstId, "");
+        openSourceSnapshot(Object.keys(snapshots)[0], "");
       }
     })();
   </script>

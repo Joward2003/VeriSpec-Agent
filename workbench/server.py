@@ -667,8 +667,8 @@ _WEB_UI_HTML = """<!doctype html>
 
       <div class="rail-foot">
         <div class="rail-foot-detail">
-          <div>VeriSpec · SpecAudit Engine</div>
-          <div id="rail-active-run" class="mono">run: —</div>
+          <div>VeriSpec · 本地研究工作台</div>
+          <div id="rail-active-run" class="mono">当前会话：—</div>
         </div>
       </div>
     </aside>
@@ -683,21 +683,21 @@ _WEB_UI_HTML = """<!doctype html>
               <img src="/assets/hero_research.png" alt="VeriSpec 手机市场调研" class="hero-img"/>
             </div>
 
-            <div class="hero-eyebrow">VeriSpec · AI Competitive Research</div>
-            <h1 class="hero-title">From prompt to audited report at the speed of proof.</h1>
+            <div class="hero-eyebrow">VeriSpec · 智能手机竞品研究工作台</div>
+            <h1 class="hero-title">一句话描述需求，快速生成可验证的竞品报告</h1>
             <p class="hero-sub">
-              告诉我们你要调研的机型或问题，AI 自动判定业务场景、抓取官方快照、执行 Python 确定性核算，输出可追溯的 Excel 底稿与 Word 正式报告。
+              告诉我们你要对比的机型或业务问题，系统自动判定研究场景、抓取官方参数与口碑数据，输出结构化研究报告、Excel 核算底稿与 Word 正式报告。
             </p>
 
             <div class="starter-pills">
               <button type="button" class="starter-pill" onclick="fillAndRun('对比 Xiaomi 15、OPPO Find X8 和 vivo X200 的 120Hz LTPO、官方首发价差和重负载发热掉帧口碑')">
-                三旗舰对比：120Hz LTPO & 价差热口碑
+                三旗舰对比：高刷与价差口碑
               </button>
               <button type="button" class="starter-pill" onclick="fillAndRun('Xiaomi 15 最近表现不佳，帮我看看怎么回事')">
-                模糊需求演示（触发场景澄清问卷）
+                模糊需求演示（触发场景澄清）
               </button>
               <button type="button" class="starter-pill" onclick="fillAndRun('我们准备立项一款 4000 元档新机，对标 Xiaomi 15 和 vivo X200 评估配置梯度')">
-                新品立项：4000 元档配置梯度规划
+                新品立项：四千元档配置梯度规划
               </button>
             </div>
           </div>
@@ -757,15 +757,15 @@ _WEB_UI_HTML = """<!doctype html>
 
         <div id="human-gate-bar" class="human-gate-bar hidden">
           <div>
-            <strong>L3 人工终审门禁：</strong>
-            <span id="human-gate-meta" class="mono">等待审阅确认</span>
+            <strong>终审发布确认：</strong>
+            <span id="human-gate-meta">等待确认发布</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <select id="inline-export-mode" style="width:auto;margin:0;padding:4px 8px;border-radius:6px;border:1px solid var(--border-strong);">
-              <option value="internal_review">internal_review（完整工作台）</option>
-              <option value="external_demo">external_demo（对外严格脱敏）</option>
+              <option value="internal_review">内部完整版（保留全量来源与口径）</option>
+              <option value="external_demo">对外脱敏版（隐去内部受限约束）</option>
             </select>
-            <button type="button" class="btn btn-primary" id="inline-approve-all-btn">全部批准并正式发布</button>
+            <button type="button" class="btn btn-primary" id="inline-approve-all-btn">确认全部批准并正式发布</button>
           </div>
         </div>
 
@@ -1155,7 +1155,7 @@ _WEB_UI_HTML = """<!doctype html>
         const plan = intr.plan || {};
         const scenRaw = plan.scenario || "feature_launch";
         const scenZh = SCENARIO_ZH[scenRaw] || scenRaw;
-        const body = createAiBubble(`已锁定研究计划 (Plan v${escapeHtml(plan.plan_version || 1)})`, `识别场景：${scenZh}`);
+        const body = createAiBubble(`已制定第 ${escapeHtml(plan.plan_version || 1)} 版研究计划`, `识别场景：${scenZh}`);
         const skuRows = (plan.candidate_skus || []).map((s) => `
           <tr>
             <td><strong>${escapeHtml(s.sku_name)}</strong></td>
@@ -1163,10 +1163,10 @@ _WEB_UI_HTML = """<!doctype html>
             <td>${escapeHtml(s.selection_reason || s.rationale || "同价位核心对照样本")}</td>
           </tr>
         `).join("");
-        const sqHtml = (plan.sub_questions || []).map((sq) =>
+        const sqHtml = (plan.sub_questions || []).map((sq, idx) =>
           `<label class="codex-opt" style="margin-bottom:5px;">
             <input type="checkbox" name="chat_sq" value="${escapeHtml(sq.id)}" checked/>
-            <span class="mono" style="font-weight:700;">[${escapeHtml(sq.id)}]</span>
+            <span class="codex-opt-num">${idx + 1}</span>
             <span>${escapeHtml(sq.question)}</span>
           </label>`
         ).join("");
@@ -1318,42 +1318,108 @@ _WEB_UI_HTML = """<!doctype html>
       const worksheets = (detail && detail.worksheets) || [];
       const gaps = (detail && detail.analysis_gaps) || [];
       const noEvidence = (detail && detail.report_status === "no_usable_evidence") || (evSources.length === 0 && claims.length === 0);
-      const execSummary = (detail && detail.report_sections && detail.report_sections.executive_summary) || "";
+      const reportSec = (detail && detail.report_sections) || {};
+      const writtenReport = (detail && detail.written_report) || reportSec.written_report || null;
+      const execSummary = reportSec.executive_summary || "";
+
+      const formatInlineMd = (rawText) => {
+        const safe = escapeHtml(rawText || "");
+        return safe
+          .replace(/\\*\\*(.+?)\\*\\*/g, "<strong>$1</strong>")
+          .replace(/\\[(src_[a-zA-Z0-9_]+)\\]/g, '<span style="display:inline-block;padding:1px 6px;border-radius:4px;background:#EFF6FF;color:#1D4ED8;font-size:11px;font-weight:600;margin:0 2px;">$1</span>');
+      };
+
+      const renderWrittenArticleHtml = (wr) => {
+        if (!wr || !Array.isArray(wr.sections) || !wr.sections.length) return "";
+        const tagsHtml = (wr.tags || []).map((t) =>
+          `<span style="padding:2px 8px;border-radius:999px;background:#EFF6FF;color:#1D4ED8;font-size:11px;font-weight:600;border:1px solid #BFDBFE;">${escapeHtml(t)}</span>`
+        ).join("");
+        const tocList = (wr.toc && wr.toc.length ? wr.toc : wr.sections.map((s) => s.heading)).map((h, i) =>
+          `<div style="font-size:12px;color:var(--cobalt);line-height:1.7;">${i + 1}. ${escapeHtml(h)}</div>`
+        ).join("");
+        const introParas = String(wr.introduction || "").split(/\\n\\n+/).filter((p) => p.trim()).map((p) =>
+          `<p style="margin:0 0 10px;font-size:14px;line-height:1.8;color:var(--ink-2);">${formatInlineMd(p)}</p>`
+        ).join("");
+        const chaptersHtml = wr.sections.map((sec, idx) => {
+          const subsHtml = (sec.subsections || []).map((sub) => {
+            const pHtml = (sub.paragraphs || []).map((p) =>
+              `<p style="margin:0 0 8px;font-size:14px;line-height:1.8;color:var(--ink-2);">${formatInlineMd(p)}</p>`
+            ).join("");
+            const bHtml = (sub.bullet_points || []).length
+              ? `<ul style="margin:6px 0 10px;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${sub.bullet_points.map((bp) => `<li style="font-size:13.5px;line-height:1.75;color:var(--ink-2);">${formatInlineMd(bp)}</li>`).join("")}</ul>`
+              : "";
+            return `
+              <div style="margin-top:8px;">
+                ${sub.subheading ? `<div style="font-size:13.5px;font-weight:700;color:var(--ink);margin-bottom:5px;">${escapeHtml(sub.subheading)}</div>` : ""}
+                ${pHtml}
+                ${bHtml}
+              </div>
+            `;
+          }).join("");
+          return `
+            <div style="padding:12px 0;border-top:1px solid var(--border);">
+              <h4 style="margin:0 0 8px;font-size:15px;font-weight:800;color:var(--ink);">${escapeHtml(sec.heading || ("章节 " + (idx + 1)))}</h4>
+              ${sec.lead_paragraph ? `<p style="margin:0 0 8px;font-size:14px;line-height:1.8;color:var(--ink);">${formatInlineMd(sec.lead_paragraph)}</p>` : ""}
+              ${subsHtml}
+              ${sec.takeaway ? `<div style="margin-top:8px;padding:8px 11px;border-radius:7px;background:#EFF6FF;border-left:3px solid var(--cobalt);font-size:13px;color:#1E3A8A;line-height:1.65;"><strong>本章小结：</strong>${formatInlineMd(sec.takeaway)}</div>` : ""}
+            </div>
+          `;
+        }).join("");
+        const conclusionParas = String(wr.conclusion || "").split(/\\n\\n+/).filter((p) => p.trim()).map((p) =>
+          `<p style="margin:0 0 8px;font-size:14px;line-height:1.8;color:var(--ink-2);">${formatInlineMd(p)}</p>`
+        ).join("");
+        return `
+          <div style="margin:4px 0 12px;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;">${tagsHtml}</div>
+            <h3 style="margin:0 0 4px;font-size:17px;font-weight:800;color:var(--ink);line-height:1.4;">${escapeHtml(wr.title || "")}</h3>
+            ${wr.subtitle ? `<div style="font-size:12px;color:var(--muted);margin-bottom:10px;">${escapeHtml(wr.subtitle)}</div>` : ""}
+            ${tocList ? `<div style="padding:10px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);margin-bottom:12px;"><div style="font-size:12px;font-weight:700;color:var(--ink);margin-bottom:4px;">本文目录</div>${tocList}</div>` : ""}
+            ${introParas ? `<div style="margin-bottom:10px;"><div style="font-size:14px;font-weight:800;color:var(--ink);margin-bottom:6px;">引言</div>${introParas}</div>` : ""}
+            ${chaptersHtml}
+            ${conclusionParas ? `<div style="padding-top:10px;border-top:1px solid var(--border);"><div style="font-size:15px;font-weight:800;color:var(--ink);margin-bottom:6px;">结语</div>${conclusionParas}</div>` : ""}
+          </div>
+        `;
+      };
 
       const body = createAiBubble(
-        noEvidence ? "未检索到可用权威信源（已阻止无依据生成）" : (isPendingReview ? "报告与核算底稿已生成（等待 L3 人工终审）" : "调研完成 · 正式报告已发布"),
+        noEvidence ? "未检索到可用权威信源（已阻止无依据生成）" : (isPendingReview ? "竞品分析完整报告已生成（待核准发布）" : "竞品分析完整报告已正式发布"),
         scenZh
       );
+      const writtenArticleHtml = renderWrittenArticleHtml(writtenReport);
+      const claimPreviewHtml = claims.slice(0, 3).map((c, idx) => `
+        <div style="padding:7px 10px;border-radius:7px;background:var(--surface-soft);border:1px solid var(--border);font-size:12px;color:var(--ink);">
+          <strong>${idx + 1}.</strong> ${escapeHtml(c.claim_text || c.statement || "")}
+        </div>
+      `).join("");
       body.innerHTML = noEvidence ? `
         <div class="warn-box">
           <strong>当前运行没有产出有效信源或结论：</strong><br/>
           ${gaps.length ? gaps.map((g) => `• ${escapeHtml(g)}`).join("<br/>") : "• 未匹配到权威信源。"}<br/>
-          • 请在 <code>.env</code> 中配置 <code>DEEPSEEK_API_KEY</code>（或 <code>TAVILY_API_KEY</code> / <code>SERPER_API_KEY</code>）后重启服务以启用全网实时权威检索；或先使用内置离线机型 <code>Xiaomi 15</code> / <code>OPPO Find X8</code> / <code>vivo X200</code>。
+          • 请在 <code>.env</code> 中配置 <code>DEEPSEEK_API_KEY</code> 后重启服务以启用全网实时权威检索；或先使用内置样例机型 <code>Xiaomi 15</code> / <code>OPPO Find X8</code> / <code>vivo X200</code>。
         </div>
         ${execSummary ? `<div style="margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:13px;color:var(--ink-2);">${escapeHtml(execSummary)}</div>` : ""}
         <div class="bubble-cta-footer">
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载底稿 (.xlsx)</a>
-            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载报告 (.docx)</a>
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载 Excel 底稿 (.xlsx)</a>
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载 Word 报告 (.docx)</a>
           </div>
-          <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">前往审阅队列 →</button>
+          <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">查看完整报告 →</button>
         </div>
       ` : `
-        <div class="step-check-list">
-          <div class="step-check-item">✓ 已抓取权威信源与网页快照 <strong>${evSources.length}</strong> 条</div>
-          <div class="step-check-item">✓ 已完成 Python 确定性核算底稿 <strong>${worksheets.length}</strong> 项</div>
-          <div class="step-check-item">✓ 已生成可追溯结论与引文核验 <strong>${claims.length}</strong> 条，并输出 .xlsx 底稿与 .docx 报告</div>
-        </div>
-        ${execSummary ? `<div style="margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:13px;color:var(--ink-2);">${escapeHtml(execSummary)}</div>` : ""}
+        ${writtenArticleHtml || (
+          (execSummary ? `<div style="margin:0 0 10px;padding:10px 12px;border-radius:8px;background:var(--surface-tint);border:1px solid #BFDBFE;font-size:13px;color:var(--ink);font-weight:600;">${escapeHtml(execSummary)}</div>` : "")
+          + (claimPreviewHtml ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">${claimPreviewHtml}</div>` : "")
+        )}
         <div class="metric-row">
-          <span class="metric-chip tabular">结论条目：<strong>${claims.length}</strong></span>
-          <span class="metric-chip tabular">信源快照：<strong>${evSources.length}</strong></span>
-          <span class="metric-chip tabular">核算底稿：<strong>${worksheets.length}</strong></span>
+          <span class="metric-chip tabular">核心结论：<strong>${claims.length}</strong> 条</span>
+          <span class="metric-chip tabular">权威信源：<strong>${evSources.length}</strong> 源</span>
+          <span class="metric-chip tabular">核算底稿：<strong>${worksheets.length}</strong> 项</span>
         </div>
         <div class="bubble-cta-footer">
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载底稿 (.xlsx)</a>
-            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载报告 (.docx)</a>
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载 Excel 底稿 (.xlsx)</a>
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载 Word 报告 (.docx)</a>
+            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/workbench" target="_blank" rel="noopener noreferrer">阅读完整图文报告 ↗</a>
           </div>
           <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">前往审阅队列 →</button>
         </div>
@@ -1416,7 +1482,7 @@ _WEB_UI_HTML = """<!doctype html>
           const claims = intr.claim_ids || [];
           gate.classList.remove("hidden");
           document.getElementById("human-gate-meta").textContent =
-            `Plan v${intr.plan_version} / Report v${intr.report_version} · 待核对 ${claims.length} 条结论`;
+            `研究计划第 ${intr.plan_version} 版 · 报告第 ${intr.report_version} 版 · 待核对 ${claims.length} 条结论`;
           document.getElementById("inline-approve-all-btn").onclick = async () => {
             const decisions = {};
             claims.forEach((cid) => { decisions[cid] = { status: "approved", comment: "Web UI approved" }; });
@@ -1884,12 +1950,14 @@ class WorkflowSessionManager:
             }
             for rec in db.list_evidence(exclude_internal=False)
         ]
+        written_report = state.get("written_report") or (state.get("report_sections") or {}).get("written_report")
         return {
             "run_id": run_id,
             "formatted": self._format_response(run_id, state),
             "brief": dict(state.get("brief") or {}),
             "plan": dict(state.get("plan") or {}),
             "report_sections": dict(state.get("report_sections") or {}),
+            "written_report": written_report,
             "report_status": state.get("report_status"),
             "analysis_gaps": list(state.get("analysis_gaps") or []),
             "plan_version": int(state.get("plan_version") or 1),
@@ -2000,6 +2068,7 @@ class WorkflowSessionManager:
                 export_mode=export_mode,
                 analysis_gaps=list(state.get("analysis_gaps") or []),
                 only_publishable=only_publishable,
+                written_report=state.get("written_report") or (state.get("report_sections") or {}).get("written_report"),
             )
             state["draft_docx_path"] = str(out_path)
             return out_path.name, out_path.read_bytes()
@@ -2040,6 +2109,7 @@ class WorkflowSessionManager:
             export_mode=str(meta.get("export_mode") or "internal_review"),
             analysis_gaps=list(meta.get("analysis_gaps") or []),
             only_publishable=(pub_json is not None),
+            written_report=meta.get("written_report") or (meta.get("report_sections") or {}).get("written_report"),
         )
         return out_path.name, out_path.read_bytes()
 

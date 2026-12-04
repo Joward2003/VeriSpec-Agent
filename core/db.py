@@ -177,6 +177,13 @@ class RunDatabase:
             ).fetchone()
         return CalculationWorksheet.model_validate_json(row["payload_json"]) if row else None
 
+    def list_worksheets(self) -> List[CalculationWorksheet]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM calculation_worksheets ORDER BY worksheet_id"
+            ).fetchall()
+        return [CalculationWorksheet.model_validate_json(r["payload_json"]) for r in rows]
+
     def save_claim(self, claim: AuditableClaim) -> None:
         with self._connect() as conn:
             conn.execute(

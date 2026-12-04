@@ -222,3 +222,42 @@ class AuthoritativeSourceHit(BaseModel):
     snapshot_text: Optional[str] = None
     voc_entries: List[Dict[str, Any]] = Field(default_factory=list)
 
+
+ChartKey = Literal["price_comparison", "battery_charging", "spec_coverage", "voc_sentiment"]
+
+
+class ReportSubsection(BaseModel):
+    """Structured subsection inside an editorial chapter of WrittenReport."""
+
+    subheading: str
+    paragraphs: List[str] = Field(default_factory=list)
+    bullet_points: List[str] = Field(default_factory=list)
+
+
+class ReportChapter(BaseModel):
+    """Numbered analytical chapter of WrittenReport."""
+
+    heading: str
+    lead_paragraph: str
+    subsections: List[ReportSubsection] = Field(default_factory=list)
+    chart_key: Optional[ChartKey] = None
+    takeaway: str = ""
+
+
+class WrittenReport(BaseModel):
+    """Complete long-form written Chinese competitive research report."""
+
+    title: str
+    subtitle: str = ""
+    scenario: ResearchScenario
+    tags: List[str] = Field(default_factory=list)
+    published_at: str = ""
+    toc: List[str] = Field(default_factory=list)
+    introduction: str
+    sections: List[ReportChapter] = Field(default_factory=list)
+    conclusion: str = ""
+    writer_provider: str = "deterministic_fallback"
+    template_id: str = ""
+    markdown: str = ""
+
+

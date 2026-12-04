@@ -18,7 +18,12 @@ from langgraph.types import Command
 from core.db import RunDatabase
 from core.env import create_env_backend
 from core.graph import build_specaudit_graph, create_sqlite_checkpointer
-from core.intent import assign_scenario_candidate_skus
+from core.intent import (
+    apply_clarification_answers,
+    assign_scenario_candidate_skus,
+    recognize_and_rewrite_intent,
+)
+from core.llm import LLMConfig, StructuredLLMClient
 from core.schemas import EvidenceRecord
 from core.search import AuthoritativeSourceSearcher
 from scripts.run_full_pipeline import run_import_audit_trail
@@ -163,6 +168,11 @@ def test_e2e_generates_valid_xlsx_and_docx_and_embeds_in_workbench(tmp_path: Pat
     assert "claim_decisions" in tpl_text
     assert "human_review" in tpl_text
     assert "reviewer_comment" in tpl_text
+    assert "claim_text" in tpl_text
+    assert "evidence_spans" in tpl_text
+    assert "recommendation_text" in tpl_text
+    assert "supporting_claim_ids" in tpl_text
+    assert 'nav: "report"' in tpl_text
 
     start_marker = '<script id="specaudit-payload" type="application/json">'
     raw_json = html_text.split(start_marker, 1)[1].split("</script>", 1)[0].replace("<\\/", "</")
@@ -323,7 +333,8 @@ def test_server_desktop_ui_detail_and_office_download_routes(tmp_path: Path) -> 
             assert "clarify-drawer" in home.text
             assert "openPlanAdjustDrawer" in home.text
             assert "plan_rejected" in home.text
-            assert "前往审阅队列" in home.text
+            assert "查看完整报告" in home.text
+            assert "智能手机竞品研究工作台" in home.text
             assert "历史报告" in home.text
             assert "server-export-xlsx-btn" in home.text
             assert "modal-backdrop" in home.text
@@ -506,3 +517,101 @@ def test_assign_scenario_candidate_skus_deduplicates_brand_prefix() -> None:
         "Xiaomi 15",
     )
     assert [r["sku_name"] for r in distinct_rows] == ["Xiaomi 15", "iPhone 15"]
+
+
+def test_clarification_options_dynamic_no_phonea_and_chinese_scenario_mapping(tmp_path: Path) -> None:
+    """Clarification options dynamically surface mentioned SKUs, omit PhoneA, and accept Chinese scenario labels."""
+
+    class _MockLLM(StructuredLLMClient):
+        def __init__(self) -> None:
+            super().__init__(LLMConfig(provider="auto"))
+
+        @property
+        def active_provider(self) -> Optional[str]:
+            return "mock"
+
+        def complete_json(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            tools: Any = None,
+            temperature: float = 0.0,
+        ) -> Dict[str, Any]:
+            _ = (system_prompt, user_prompt, tools, temperature)
+            return {
+                "our_product": None,
+                "scenario": None,
+                "core_decision": "评估屏幕、电池与重负载口碑",
+                "target_market": "中国大陆 5000-6000 元",
+                "target_users": "旗舰换机用户",
+                "audience": "产品评审会",
+                "candidate_skus": ["Apple iPhone 16", "Huawei Mate 70", "Xiaomi 15 Pro"],
+                "focus_metrics": ["120Hz LTPO", "官方首发价差"],
+                "constraints": [],
+                "rewritten_prompt": "",
+                "needs_clarification": True,
+                "clarification_reason": "请确认基准机型与业务场景",
+                "clarification_questions": [
+                    {
+                        "field": "our_product",
+                        "question": "请指定基准机型（our_product）",
+                        "options": ["Xiaomi 15", "PhoneA"],
+                        "allow_custom": True,
+                    },
+                    {
+                        "field": "scenario",
+                        "question": "请选择业务场景",
+                        "options": [
+                            "特性上市评估（对比卖点普及度、价差与体验落差）",
+                            "新机立项策划（对标配置梯度与机会点）",
+                            "上市后复盘（排查口碑问题与价格防线）",
+                        ],
+                        "allow_custom": False,
+                    },
+                ],
+                "confidence": 0.6,
+            }
+
+    res = recognize_and_rewrite_intent(
+        "对比 Apple iPhone 16、Huawei Mate 70 和 Xiaomi 15 Pro",
+        llm_client=_MockLLM(),
+    )
+    our_q = next(q for q in res.clarification_questions if q.field == "our_product")
+    assert our_q.options == ["Apple iPhone 16", "Huawei Mate 70", "Xiaomi 15 Pro"]
+    assert all("phonea" not in opt.lower() for opt in our_q.options)
+
+    ans1 = apply_clarification_answers(
+        res,
+        {
+            "our_product": "Apple iPhone 16",
+            "scenario": "特性上市评估（对比卖点普及度、价差与体验落差）",
+        },
+    )
+    assert ans1.scenario == "feature_launch"
+    ans2 = apply_clarification_answers(res, {"scenario": "新机立项策划（对标配置梯度与机会点）"})
+    assert ans2.scenario == "new_product_pitch"
+    ans3 = apply_clarification_answers(res, {"scenario": "上市后复盘（排查口碑问题与价格防线）"})
+    assert ans3.scenario == "post_launch_review"
+
+    env = create_env_backend("no_phonea_graph_01", runs_root=tmp_path, env_backend="local")
+    saver, conn = create_sqlite_checkpointer(env)
+    try:
+        graph = build_specaudit_graph(checkpointer=saver, llm_client=_MockLLM())
+        cfg = {"configurable": {"thread_id": "no_phonea_graph_01"}}
+        s1 = graph.invoke(
+            {
+                "run_id": "no_phonea_graph_01",
+                "runs_root": str(tmp_path),
+                "env_backend": "local",
+                "raw_request": "对比 Apple iPhone 16、Huawei Mate 70 和 Xiaomi 15 Pro",
+            },
+            config=cfg,
+        )
+        intr = s1["__interrupt__"][0].value
+        assert intr["type"] == "intent_clarification"
+        q_our = next(q for q in intr["questions"] if q["field"] == "our_product")
+        assert q_our["options"] == ["Apple iPhone 16", "Huawei Mate 70", "Xiaomi 15 Pro"]
+        assert all("phonea" not in str(opt).lower() for opt in q_our["options"])
+    finally:
+        conn.close()

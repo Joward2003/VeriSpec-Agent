@@ -125,6 +125,42 @@ def _infer_scenario(text: str, explicit: Optional[str] = None) -> Optional[Resea
     return None
 
 
+_SCENARIO_ZH_LABELS: Dict[str, str] = {
+    "feature_launch": "功能上线评估",
+    "new_product_pitch": "新品立项策划",
+    "post_launch_review": "上市后产品复盘",
+}
+
+
+def normalize_scenario(value: Optional[str]) -> Optional[ResearchScenario]:
+    """Map either English enum key or Chinese scenario description to canonical ResearchScenario."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    for valid in ("feature_launch", "new_product_pitch", "post_launch_review"):
+        if valid in low:
+            return valid
+    if any(tok in raw for tok in ("新机立项", "新品立项", "立项策划", "立项")):
+        return "new_product_pitch"
+    if any(tok in raw for tok in ("上市后复盘", "上市复盘", "产品复盘", "复盘")):
+        return "post_launch_review"
+    if any(tok in raw for tok in ("特性上市", "功能上线", "卖点评估", "特性评估")):
+        return "feature_launch"
+    return None
+
+
+def _sanitize_our_product_options(candidates: List[str]) -> List[str]:
+    cleaned: List[str] = []
+    for raw in candidates:
+        name = " ".join(str(raw or "").split())
+        if not name or name.lower() in {"phonea", "phoneb", "phonec"}:
+            continue
+        if name not in cleaned:
+            cleaned.append(name)
+    return cleaned or ["Xiaomi 15", "OPPO Find X8", "vivo X200"]
+
+
 def build_rewritten_prompt(
     *,
     raw_request: str,
@@ -138,14 +174,15 @@ def build_rewritten_prompt(
     """Build a deterministic SWE-agent-style structured research instruction."""
     sku_text = "、".join(candidate_skus) if candidate_skus else "待补全候选机型"
     focus_text = "、".join(focus_metrics) if focus_metrics else "核心规格、同口径首发价差、关键卖点普及率及高频真实反馈"
+    scen_zh = _SCENARIO_ZH_LABELS.get(str(scenario or ""), str(scenario or "待确认"))
     return (
-        f"[SpecAudit Structured Brief]\n"
-        f"- 业务场景: {scenario or '待确认'}\n"
-        f"- 我方锚点产品: {our_product or '待确认'}\n"
-        f"- 对比样本边界: {sku_text}（目标市场: {target_market}）\n"
+        f"【竞品调研结构化简报】\n"
+        f"- 业务场景: {scen_zh}\n"
+        f"- 我方基准机型: {our_product or '待确认'}\n"
+        f"- 对比样本范围: {sku_text}（目标市场: {target_market}）\n"
         f"- 核心决策问题: {core_decision or raw_request.strip()}\n"
         f"- 重点核查维度: {focus_text}\n"
-        f"- 审计执行硬约束: 仅限权威信源白名单域名采集；保持价格与评论同口径校验；所有数值须由 Python 核算底稿生成并核查真实反例与体验落差。"
+        f"- 执行口径约束: 仅限权威信源白名单域名采集；保持价格与评论同口径校验；所有数值须由核算底稿生成并核查真实反例与体验落差。"
     )
 
 
@@ -199,12 +236,12 @@ def _heuristic_intent(
     reasons: List[str] = []
 
     if not our_product:
-        reasons.append("未能从输入中确定我方基准产品（our_product）")
+        reasons.append("未能从输入中确定我方基准机型")
         questions.append(
             ClarificationQuestion(
                 field="our_product",
-                question="请指定我方核心锚点机型（用于立项或对照基准）",
-                options=["Xiaomi 15", "OPPO Find X8", "vivo X200", "PhoneA"],
+                question="请选择本次调研的基准机型",
+                options=_sanitize_our_product_options(extracted_models),
                 allow_custom=True,
             )
         )
@@ -216,9 +253,9 @@ def _heuristic_intent(
                 field="scenario",
                 question="请选择本次调研的核心业务场景",
                 options=[
-                    "feature_launch（特性上市评估：对比卖点普及度、价差与体验落差）",
-                    "new_product_pitch（新机立项策划：对标配置梯度与卡诺机会点）",
-                    "post_launch_review（上市后复盘：排查口碑问题与价格防线）",
+                    "特性上市评估（对比卖点普及度、价差与体验落差）",
+                    "新机立项策划（对标配置梯度与机会点）",
+                    "上市后复盘（排查口碑问题与价格防线）",
                 ],
                 allow_custom=False,
             )
@@ -229,7 +266,7 @@ def _heuristic_intent(
         questions.append(
             ClarificationQuestion(
                 field="core_decision",
-                question="您希望重点排查或决策哪一维度的具体问题？",
+                question="请补充本次需要重点回答的核心决策问题",
                 options=[
                     "排查上市首月高负载发热掉帧与核心体验差评原因",
                     "核查同价位官方首发价防线与 120Hz LTPO 配置普及度",
@@ -241,7 +278,7 @@ def _heuristic_intent(
 
     if len(extracted_models) < 2 and not existing_brief.get("_skip_sku_clarification"):
         reasons.append("至少需要 2 台对比机型才能进行竞品横向核查")
-        suggestions = ["Xiaomi 15, OPPO Find X8, vivo X200", "PhoneA, PhoneB"]
+        suggestions = ["Xiaomi 15, OPPO Find X8, vivo X200"]
         questions.append(
             ClarificationQuestion(
                 field="candidate_skus",
@@ -331,6 +368,46 @@ def recognize_and_rewrite_intent(
                 for q in questions_raw
                 if isinstance(q, (dict, ClarificationQuestion))
             ]
+            sanitized_questions: List[ClarificationQuestion] = []
+            for q in questions:
+                clean_opts = [
+                    opt
+                    for opt in q.options
+                    if str(opt).strip().lower() not in {"phonea", "phoneb", "phonec"}
+                ]
+                if q.field == "our_product":
+                    sku_opts = [
+                        s
+                        for s in merged_skus
+                        if str(s).strip()
+                        and str(s).strip().lower() not in {"phonea", "phoneb", "phonec"}
+                    ]
+                    if sku_opts:
+                        clean_opts = list(dict.fromkeys(sku_opts))
+                    elif not clean_opts:
+                        clean_opts = _sanitize_our_product_options(merged_skus)
+                    q = ClarificationQuestion(
+                        field="our_product",
+                        question="请选择本次调研的基准机型",
+                        options=clean_opts,
+                        allow_custom=q.allow_custom,
+                    )
+                else:
+                    clean_q_text = (
+                        q.question.replace("（our_product）", "")
+                        .replace("(our_product)", "")
+                        .replace("（core_decision）", "")
+                        .replace("(core_decision)", "")
+                        .strip()
+                    )
+                    q = ClarificationQuestion(
+                        field=q.field,
+                        question=clean_q_text,
+                        options=clean_opts,
+                        allow_custom=q.allow_custom,
+                    )
+                sanitized_questions.append(q)
+            questions = sanitized_questions
             rewritten = str(payload.get("rewritten_prompt") or "").strip()
             if not rewritten:
                 rewritten = build_rewritten_prompt(
@@ -378,11 +455,9 @@ def apply_clarification_answers(
     if answers.get("our_product"):
         updated.our_product = str(answers["our_product"]).strip()
     if answers.get("scenario"):
-        raw_sc = str(answers["scenario"]).strip()
-        for valid in ("feature_launch", "new_product_pitch", "post_launch_review"):
-            if valid in raw_sc:
-                updated.scenario = valid
-                break
+        normalized = normalize_scenario(str(answers["scenario"]))
+        if normalized is not None:
+            updated.scenario = normalized
     if answers.get("core_decision"):
         updated.core_decision = str(answers["core_decision"]).strip()
     if answers.get("target_market"):

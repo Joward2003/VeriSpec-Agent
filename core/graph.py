@@ -34,6 +34,7 @@ from core.intent import (
     assign_scenario_candidate_skus,
     build_rewritten_prompt,
     build_scenario_sub_questions,
+    normalize_scenario,
     recognize_and_rewrite_intent,
 )
 from core.llm import StructuredLLMClient
@@ -65,6 +66,10 @@ from core.verifier import (
     is_claim_publishable,
     verify_claim_level1,
 )
+from core.writer_agent import (
+    ReportWriterAgent,
+    sanitize_written_report_for_external,
+)
 from workbench.exporter import export_workbench_html
 from workbench.office_exporter import export_report_docx, export_worksheets_xlsx
 
@@ -78,7 +83,9 @@ class SpecAuditState(TypedDict, total=False):
     rewritten_prompt: str
     intent_provider: str
     synthesis_provider: str
+    writer_provider: str
     executive_summary: Optional[str]
+    written_report: Optional[Dict[str, Any]]
     report_sections: Dict[str, Any]
     brief: Dict[str, Any]
     intent_status: str  # "need_clarify" | "ready"
@@ -374,23 +381,34 @@ def build_specaudit_graph(
                                 field="scenario",
                                 question="请选择本次调研的核心业务场景",
                                 options=[
-                                    "feature_launch（特性上市评估）",
-                                    "new_product_pitch（新机立项策划）",
-                                    "post_launch_review（上市后复盘）",
+                                    "特性上市评估（对比卖点普及度、价差与体验落差）",
+                                    "新机立项策划（对标配置梯度与机会点）",
+                                    "上市后复盘（排查口碑问题与价格防线）",
                                 ],
                                 allow_custom=False,
                             )
                         elif mf == "our_product":
+                            sku_choices: List[str] = []
+                            for cand in intent_res.candidate_skus:
+                                clean_cand = " ".join(str(cand or "").split())
+                                if (
+                                    clean_cand
+                                    and clean_cand.lower() not in {"phonea", "phoneb", "phonec"}
+                                    and clean_cand not in sku_choices
+                                ):
+                                    sku_choices.append(clean_cand)
+                            if not sku_choices:
+                                sku_choices = ["Xiaomi 15", "OPPO Find X8", "vivo X200"]
                             questions_by_field[mf] = ClarificationQuestion(
                                 field="our_product",
-                                question="请指定我方核心锚点机型（our_product）",
-                                options=["Xiaomi 15", "OPPO Find X8", "vivo X200", "PhoneA"],
+                                question="请选择本次调研的基准机型",
+                                options=sku_choices,
                                 allow_custom=True,
                             )
                         else:
                             questions_by_field[mf] = ClarificationQuestion(
                                 field="core_decision",
-                                question="请补充本次需要形成的具体判断问题（core_decision）",
+                                question="请补充本次需要重点回答的核心决策问题",
                                 options=[],
                                 allow_custom=True,
                             )
@@ -402,7 +420,7 @@ def build_specaudit_graph(
                         "missing_fields": clarify_fields,
                         "reason": intent_res.clarification_reason,
                         "message": intent_res.clarification_reason
-                        or f"请补充影响选品与核心判断的关键信息: {', '.join(clarify_fields)}",
+                        or "请补充以下信息，以便精准生成调研报告",
                         "questions": [questions_by_field[f].model_dump() for f in clarify_fields],
                         "rewritten_prompt": intent_res.rewritten_prompt,
                     }
@@ -413,10 +431,7 @@ def build_specaudit_graph(
                         if k == "candidate_skus" or v in (None, ""):
                             continue
                         if k == "scenario":
-                            matched_sc = next(
-                                (vs for vs in _VALID_SCENARIOS if vs in str(v)),
-                                None,
-                            )
+                            matched_sc = normalize_scenario(str(v))
                             if matched_sc is not None:
                                 brief_dict["scenario"] = matched_sc
                         else:
@@ -1279,6 +1294,21 @@ def build_specaudit_graph(
             export_mode="internal_review",
             executive_summary=state.get("executive_summary"),
         )
+        writer_agent = ReportWriterAgent(llm_client=llm_impl)
+        written_report_obj = writer_agent.write_report(
+            brief=brief,
+            plan=plan,
+            env=env,
+            db=db,
+            claims=claims,
+            recommendations=recs,
+            analysis_gaps=analysis_gaps,
+            export_mode="internal_review",
+            report_status=state.get("report_status", "complete"),
+        )
+        written_report_dict = written_report_obj.model_dump()
+        report_sections["written_report"] = written_report_dict
+
         report_version = int(state.get("report_version") or 0) + 1
         draft_payload = {
             "run_id": state["run_id"],
@@ -1286,6 +1316,7 @@ def build_specaudit_graph(
             "report_version": report_version,
             "report_status": state.get("report_status", "complete"),
             "synthesis_provider": str(state.get("synthesis_provider") or "deterministic"),
+            "writer_provider": written_report_obj.writer_provider,
             "isolation_meta": dict(state.get("isolation_meta") or {"backend_kind": env.backend_kind}),
             "analysis_gaps": analysis_gaps,
             "supplementation_counts": dict(state.get("supplementation_counts") or {}),
@@ -1296,6 +1327,7 @@ def build_specaudit_graph(
             "brief": brief.model_dump(),
             "plan": plan.model_dump(),
             "report_sections": report_sections,
+            "written_report": written_report_dict,
             "worksheets": [w.model_dump() for w in worksheets],
             "claims": [c.model_dump() for c in claims],
             "recommendations": [r.model_dump() for r in recs],
@@ -1312,6 +1344,8 @@ def build_specaudit_graph(
             "report_content_sha256": content_sha,
             "draft_report_path": str(draft_path),
             "report_sections": report_sections,
+            "written_report": written_report_dict,
+            "writer_provider": written_report_obj.writer_provider,
         }
         if enable_html_workbench:
             draft_xlsx = export_worksheets_xlsx(
@@ -1338,6 +1372,7 @@ def build_specaudit_graph(
                 export_mode="internal_review",
                 analysis_gaps=analysis_gaps,
                 only_publishable=False,
+                written_report=written_report_dict,
             )
             wb_path = export_workbench_html(
                 env,
@@ -1482,6 +1517,44 @@ def build_specaudit_graph(
             export_mode=export_mode,
             executive_summary=None if export_mode == "external_demo" else state.get("executive_summary"),
         )
+        has_internal_ev = any(
+            e.sensitivity == "internal_only" for e in db.list_evidence(exclude_internal=False)
+        )
+        raw_written = state.get("written_report")
+        if export_mode == "external_demo" and (has_internal_ev or excluded_claim_ids or not raw_written):
+            pub_written_obj = ReportWriterAgent(llm_client=None).write_report(
+                brief=brief_obj,
+                plan=plan_obj,
+                env=env,
+                db=db,
+                claims=publishable_claim_objs,
+                recommendations=publishable_rec_objs,
+                analysis_gaps=export_gaps,
+                export_mode="external_demo",
+                report_status=export_status,
+            )
+            pub_written_dict = pub_written_obj.model_dump()
+        elif isinstance(raw_written, dict) and raw_written.get("sections"):
+            from core.schemas import WrittenReport
+
+            parsed_wr = WrittenReport.model_validate(raw_written)
+            if export_mode == "external_demo":
+                parsed_wr = sanitize_written_report_for_external(parsed_wr, brief_obj)
+            pub_written_dict = parsed_wr.model_dump()
+        else:
+            pub_written_dict = ReportWriterAgent(llm_client=None).write_report(
+                brief=brief_obj,
+                plan=plan_obj,
+                env=env,
+                db=db,
+                claims=publishable_claim_objs,
+                recommendations=publishable_rec_objs,
+                analysis_gaps=export_gaps,
+                export_mode=export_mode,
+                report_status=export_status,
+            ).model_dump()
+
+        pub_sections["written_report"] = pub_written_dict
         pub_payload = {
             "run_id": state["run_id"],
             "plan_version": plan_version,
@@ -1492,6 +1565,7 @@ def build_specaudit_graph(
             "analysis_gaps": export_gaps,
             "brief": build_export_brief(brief_obj, export_mode),
             "report_sections": pub_sections,
+            "written_report": pub_written_dict,
             "published_claims": publishable_claims,
             "published_recommendations": publishable_recs,
             "excluded_claim_ids": excluded_claim_ids,
@@ -1505,6 +1579,7 @@ def build_specaudit_graph(
             "published_report_path": str(pub_path),
             "publish_rejected_reason": None,
             "report_sections": pub_sections,
+            "written_report": pub_written_dict,
         }
         if enable_html_workbench:
             pub_xlsx = export_worksheets_xlsx(
@@ -1531,6 +1606,7 @@ def build_specaudit_graph(
                 export_mode=export_mode,
                 analysis_gaps=export_gaps,
                 only_publishable=True,
+                written_report=pub_written_dict,
             )
             pub_wb_path = export_workbench_html(
                 env,

@@ -10,13 +10,14 @@ from urllib.parse import urlparse
 
 from core.db import RunDatabase
 from core.env import LocalIsolatedEnv
-from core.schemas import AuditTrailExport, ResearchBrief, ResearchPlan
+from core.schemas import AuditTrailExport, ResearchBrief, ResearchPlan, WrittenReport
 from core.synthesizer import build_report_sections, first_nonempty_line
 from core.verifier import (
     evaluate_recommendation_gate,
     is_claim_exportable,
     is_claim_publishable,
 )
+from core.writer_agent import ReportWriterAgent, sanitize_written_report_for_external
 from workbench.office_exporter import export_report_docx, export_worksheets_xlsx
 
 DEFAULT_TEMPLATE_PATH = Path(__file__).resolve().parent / "template.html"
@@ -177,6 +178,14 @@ def export_workbench_html(
                 for item in (safe_sections.get("comparison_set") or [])
                 if not str(item.get("sku_name", "")).startswith("Internal_")
             ]
+            raw_wr = safe_sections.get("written_report")
+            if isinstance(raw_wr, dict) and raw_wr.get("sections"):
+                try:
+                    brief_full = ResearchBrief.model_validate(brief_dict)
+                    wr_obj = WrittenReport.model_validate(raw_wr)
+                    safe_sections["written_report"] = sanitize_written_report_for_external(wr_obj, brief_full).model_dump()
+                except Exception:
+                    safe_sections.pop("written_report", None)
 
     payload = {
         "run_id": run_id,
@@ -309,6 +318,41 @@ def import_audit_trail_and_publish(
         export_mode=export_mode,
         executive_summary=None,
     )
+    has_internal_ev = any(
+        e.sensitivity == "internal_only" for e in db.list_evidence(exclude_internal=False)
+    )
+    raw_draft_wr = draft_payload.get("written_report")
+    if export_mode == "external_demo" and (has_internal_ev or excluded_claim_ids or not raw_draft_wr):
+        pub_written_dict = ReportWriterAgent(llm_client=None).write_report(
+            brief=brief_obj,
+            plan=plan_obj,
+            env=env,
+            db=db,
+            claims=pub_claim_objs,
+            recommendations=pub_rec_objs,
+            analysis_gaps=export_gaps,
+            export_mode="external_demo",
+            report_status=export_status,
+        ).model_dump()
+    elif isinstance(raw_draft_wr, dict) and raw_draft_wr.get("sections"):
+        parsed_wr = WrittenReport.model_validate(raw_draft_wr)
+        if export_mode == "external_demo":
+            parsed_wr = sanitize_written_report_for_external(parsed_wr, brief_obj)
+        pub_written_dict = parsed_wr.model_dump()
+    else:
+        pub_written_dict = ReportWriterAgent(llm_client=None).write_report(
+            brief=brief_obj,
+            plan=plan_obj,
+            env=env,
+            db=db,
+            claims=pub_claim_objs,
+            recommendations=pub_rec_objs,
+            analysis_gaps=export_gaps,
+            export_mode=export_mode,
+            report_status=export_status,
+        ).model_dump()
+
+    pub_sections["written_report"] = pub_written_dict
 
     audit_path = env.write_text(
         f"exports/audit_trail_v{report_version}.json",
@@ -325,6 +369,7 @@ def import_audit_trail_and_publish(
         "analysis_gaps": export_gaps,
         "brief": _export_brief_for_mode(brief_obj, export_mode),
         "report_sections": pub_sections,
+        "written_report": pub_written_dict,
         "published_claims": [c.model_dump() for c in pub_claim_objs],
         "published_recommendations": [r.model_dump() for r in pub_rec_objs],
         "excluded_claim_ids": excluded_claim_ids,
@@ -357,6 +402,7 @@ def import_audit_trail_and_publish(
         export_mode=export_mode,
         analysis_gaps=export_gaps,
         only_publishable=True,
+        written_report=pub_written_dict,
     )
     pub_wb_path = export_workbench_html(
         env,
