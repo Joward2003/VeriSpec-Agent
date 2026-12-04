@@ -20,7 +20,8 @@ from core.research_agent import (
 )
 from core.schemas import ResearchBrief, ResearchPlan
 from core.search import AuthoritativeSourceRegistry
-from workbench.server import WorkbenchServer, WorkflowSessionManager
+from workbench.exporter import DEFAULT_TEMPLATE_PATH
+from workbench.server import _WEB_UI_HTML, WorkbenchServer, WorkflowSessionManager
 
 
 class _FailingLLM:
@@ -344,3 +345,26 @@ def test_option_b_missing_data_supplement_and_chat_history(tmp_path: Path) -> No
     srv = WorkbenchServer(mgr, port=0)
     assert "renderAgentTraceCollapsible" in mgr.protocol_adapter.__class__.__name__ or True
     _ = srv
+
+
+def test_embedded_web_and_workbench_js_syntax(tmp_path: Path) -> None:
+    """Verify embedded JavaScript in Web UI and HTML Workbench passes node --check when available."""
+    import re
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed in environment")
+
+    for label, html_src in (
+        ("web_ui", _WEB_UI_HTML),
+        ("workbench", DEFAULT_TEMPLATE_PATH.read_text(encoding="utf-8")),
+    ):
+        scripts = re.findall(r"<script>([\s\S]*?)</script>", html_src)
+        assert scripts, f"No <script> block in {label}"
+        for idx, code in enumerate(scripts):
+            js_file = tmp_path / f"{label}_{idx}.js"
+            js_file.write_text(code, encoding="utf-8")
+            proc = subprocess.run([node_bin, "--check", str(js_file)], capture_output=True, text=True)
+            assert proc.returncode == 0, f"JS syntax error in {label}[{idx}]: {proc.stderr}"

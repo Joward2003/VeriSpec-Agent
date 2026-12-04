@@ -1081,7 +1081,7 @@ _WEB_UI_HTML = """<!doctype html>
         const badgeCls = ["python", "shell", "reasoning"].includes(stType) ? stType : "";
         const label = stepLabels[stType] || stType;
         const cmdOrCode = it.code || it.command || (it.tool_args && Object.keys(it.tool_args).length ? JSON.stringify(it.tool_args, null, 2) : "");
-        const outTxt = [it.stdout, it.stderr ? `[stderr]\n${it.stderr}` : ""].filter(Boolean).join("\n");
+        const outTxt = [it.stdout, it.stderr ? `[stderr]\\n${it.stderr}` : ""].filter(Boolean).join("\\n");
         return `
           <div class="trace-step">
             <div class="trace-step-hd">
