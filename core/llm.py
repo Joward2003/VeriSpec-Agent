@@ -19,8 +19,8 @@ class LLMUnavailableError(RuntimeError):
     """Raised when no LLM provider/key is configured or the remote API call fails."""
 
 
-def load_dotenv_file(dotenv_path: Optional[Path] = None) -> None:
-    """Load simple KEY=VALUE lines from ``.env`` into ``os.environ`` without overwriting existing vars."""
+def load_dotenv_file(dotenv_path: Optional[Path] = None, *, override: bool = False) -> None:
+    """Load simple KEY=VALUE lines from ``.env`` into ``os.environ``."""
     path = Path(dotenv_path) if dotenv_path else (Path(__file__).resolve().parent.parent / ".env")
     if not path.exists() or not path.is_file():
         return
@@ -31,7 +31,7 @@ def load_dotenv_file(dotenv_path: Optional[Path] = None) -> None:
         key, val = line.split("=", 1)
         key = key.strip()
         val = val.strip().strip('"').strip("'")
-        if key and key not in os.environ and val != "":
+        if key and val != "" and (override or key not in os.environ):
             os.environ[key] = val
 
 
@@ -86,9 +86,14 @@ class LLMConfig:
     timeout_seconds: float = 30.0
 
     @classmethod
-    def from_env(cls, dotenv_path: Optional[Path] = None) -> "LLMConfig":
+    def from_env(
+        cls,
+        dotenv_path: Optional[Path] = None,
+        *,
+        override_dotenv: bool = False,
+    ) -> "LLMConfig":
         """Resolve LLM configuration from ``os.environ`` and optional ``.env`` file."""
-        load_dotenv_file(dotenv_path)
+        load_dotenv_file(dotenv_path, override=override_dotenv)
         return cls(
             provider=(os.getenv("SPECAUDIT_LLM_PROVIDER", "auto") or "auto").strip().lower(),
             openai_api_key=(os.getenv("OPENAI_API_KEY", "") or "").strip(),
@@ -183,11 +188,58 @@ class StructuredLLMClient:
                 raise LLMUnavailableError("Zero-Tool violation: model requested a tool.")
             parsed = extract_json_object(message["content"])
             parsed.setdefault("_provider", f"openai:{self.config.openai_model}")
+            reasoning = message.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning.strip():
+                parsed.setdefault("_reasoning_content", reasoning.strip())
             return parsed
         except LLMUnavailableError:
             raise
         except Exception as exc:
-            raise LLMUnavailableError("OpenAI completion failed") from exc
+            raise LLMUnavailableError(f"OpenAI completion failed ({type(exc).__name__})") from exc
+
+    def complete_with_tools(
+        self,
+        *,
+        messages: list[Dict[str, Any]],
+        tools: list[Dict[str, Any]],
+        temperature: float = 0.2,
+    ) -> Dict[str, Any]:
+        """Execute a tool-enabled OpenAI-compatible chat completion for autonomous sandbox agents."""
+        provider = self.active_provider
+        if not provider:
+            raise LLMUnavailableError("未配置可用大模型 API Key（OPENAI_API_KEY / GEMINI_API_KEY）。")
+        if provider != "openai":
+            raise LLMUnavailableError(f"当前自主工具调用模式需要 OpenAI 兼容接口（当前为 {provider}）。")
+
+        url = f"{self.config.openai_base_url}/chat/completions"
+        payload: Dict[str, Any] = {
+            "model": self.config.openai_model,
+            "temperature": temperature,
+            "messages": messages,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        headers = {
+            "Authorization": f"Bearer {self.config.openai_api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            with self._build_http_client() as client:
+                resp = client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+            message = body["choices"][0]["message"]
+            return {
+                "content": str(message.get("content") or ""),
+                "reasoning_content": str(message.get("reasoning_content") or ""),
+                "tool_calls": list(message.get("tool_calls") or []),
+                "provider": f"openai:{self.config.openai_model}",
+            }
+        except LLMUnavailableError:
+            raise
+        except Exception as exc:
+            raise LLMUnavailableError(f"Tool-enabled LLM call failed: {exc}") from exc
 
     def _call_gemini(self, *, system_prompt: str, user_prompt: str, temperature: float) -> Dict[str, Any]:
         url = (

@@ -521,6 +521,60 @@ _WEB_UI_HTML = """<!doctype html>
       font-size: 12px; color: var(--ink);
     }
 
+    /* Collapsible Agent Thinking / Code / CLI Trace Panel */
+    details.trace-panel {
+      margin: 10px 0 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #F8FAFC;
+      overflow: hidden;
+    }
+    details.trace-panel > summary {
+      cursor: pointer;
+      padding: 9px 13px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+      list-style: none;
+    }
+    details.trace-panel > summary::-webkit-details-marker { display: none; }
+    details.trace-panel[open] > summary { border-bottom: 1px solid var(--border); background: #F1F5F9; }
+    .trace-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .trace-step {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      padding: 9px 11px;
+    }
+    .trace-step-hd {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; font-weight: 700; color: var(--ink); margin-bottom: 6px;
+    }
+    .trace-badge {
+      padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE;
+    }
+    .trace-badge.shell { background: #ECFDF5; color: #047857; border-color: #A7F3D0; }
+    .trace-badge.python { background: #FEF3C7; color: #B45309; border-color: #FDE68A; }
+    .trace-badge.reasoning { background: #F5F3FF; color: #6D28D9; border-color: #DDD6FE; }
+    .trace-code, .trace-output {
+      margin: 6px 0 0; padding: 8px 10px; border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+      max-height: 260px; overflow: auto;
+    }
+    .trace-code { background: #0F172A; color: #E2E8F0; }
+    .trace-output { background: #F8FAFC; color: #334155; border: 1px solid var(--border); }
+    .error-box {
+      padding: 12px 14px; border-radius: 9px;
+      background: var(--red-bg); border: 1px solid var(--red-bd);
+      color: #991B1B; font-size: 13px; line-height: 1.65;
+    }
+
     /* ==================== VIEW 3: REVIEW QUEUE WORKBENCH ==================== */
     .review-shell { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
     .queue-bar {
@@ -808,6 +862,7 @@ _WEB_UI_HTML = """<!doctype html>
               <div id="history-preview-meta" class="sub-muted mono">—</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn hidden" id="hist-open-chat">查看对话记录</button>
               <a class="btn hidden" id="hist-dl-xlsx" href="#" download>导出底稿 (.xlsx)</a>
               <a class="btn btn-primary hidden" id="hist-dl-docx" href="#" download>导出报告 (.docx)</a>
               <a class="btn hidden" id="hist-dl-json" href="#" download>导出 JSON</a>
@@ -973,9 +1028,17 @@ _WEB_UI_HTML = """<!doctype html>
       const res = await fetch("/api/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ raw_request: raw })
+        body: JSON.stringify({ raw_request: raw, auto_publish: true, strict_llm: true })
       });
       const data = await res.json();
+      if (!res.ok || data.error) {
+        if (lastLoadingRowEl) {
+          lastLoadingRowEl.remove();
+          lastLoadingRowEl = null;
+        }
+        renderErrorBubble("意图识别或启动失败", data.error || `HTTP ${res.status}`);
+        return;
+      }
       currentRunId = data.run_id;
       document.getElementById("run-info").textContent = currentRunId;
       document.getElementById("rail-active-run").textContent = `run: ${currentRunId}`;
@@ -990,6 +1053,60 @@ _WEB_UI_HTML = """<!doctype html>
       }
       await refreshSidebarCounts();
       await handleStepResponse(data);
+    }
+
+    function renderErrorBubble(title, message) {
+      setStatus("执行出错", "warn");
+      const body = createAiBubble(title || "调用失败", "错误");
+      body.innerHTML = `<div class="error-box"><strong>失败原因：</strong><br/>${escapeHtml(message || "未知错误")}</div>`;
+      scrollChatBottom();
+    }
+
+    function renderAgentTraceCollapsible(trace) {
+      const items = Array.isArray(trace) ? trace : [];
+      if (!items.length) return "";
+      const stepLabels = {
+        reasoning: "思维链",
+        python: "Python 代码",
+        shell: "CLI 终端",
+        web_search: "联网搜索",
+        fetch_url: "网页抓取",
+        save_specs: "参数入库",
+        finish_research: "完备性门禁",
+        manual_supplement: "人工补足",
+        manual_choice: "人工决策"
+      };
+      const rowsHtml = items.map((it) => {
+        const stType = it.step_type || it.tool_name || "tool";
+        const badgeCls = ["python", "shell", "reasoning"].includes(stType) ? stType : "";
+        const label = stepLabels[stType] || stType;
+        const cmdOrCode = it.code || it.command || (it.tool_args && Object.keys(it.tool_args).length ? JSON.stringify(it.tool_args, null, 2) : "");
+        const outTxt = [it.stdout, it.stderr ? `[stderr]\n${it.stderr}` : ""].filter(Boolean).join("\n");
+        return `
+          <div class="trace-step">
+            <div class="trace-step-hd">
+              <span>${escapeHtml(it.title || label)}</span>
+              <span style="display:inline-flex;align-items:center;gap:6px;">
+                <span class="trace-badge ${badgeCls}">${escapeHtml(label)}</span>
+                ${it.round ? `<span class="sub-muted">第 ${escapeHtml(it.round)} 轮</span>` : ""}
+                ${it.duration_ms ? `<span class="sub-muted tabular">${escapeHtml(it.duration_ms)}ms</span>` : ""}
+              </span>
+            </div>
+            ${it.reasoning_content ? `<div style="font-size:12.5px;line-height:1.65;color:#4C1D95;background:#FAF5FF;padding:7px 9px;border-radius:6px;white-space:pre-wrap;">${escapeHtml(it.reasoning_content)}</div>` : ""}
+            ${cmdOrCode ? `<pre class="trace-code">${escapeHtml(cmdOrCode)}</pre>` : ""}
+            ${outTxt ? `<pre class="trace-output">${escapeHtml(outTxt)}</pre>` : ""}
+          </div>
+        `;
+      }).join("");
+      return `
+        <details class="trace-panel">
+          <summary>
+            <span>查看 AI 思维链、调用代码与 CLI 终端输出（共 ${items.length} 步）</span>
+            <span class="sub-muted">点击展开 ▾</span>
+          </summary>
+          <div class="trace-body">${rowsHtml}</div>
+        </details>
+      `;
     }
 
     function closeClarifyDrawer() {
@@ -1110,6 +1227,10 @@ _WEB_UI_HTML = """<!doctype html>
       });
       const data = await res.json();
       workingBody.closest(".msg-row").remove();
+      if (!res.ok || data.error) {
+        renderErrorBubble("调研或撰稿阶段出错", data.error || `HTTP ${res.status}`);
+        return;
+      }
       await refreshSidebarCounts();
       await handleStepResponse(data);
     }
@@ -1205,6 +1326,73 @@ _WEB_UI_HTML = """<!doctype html>
         setStepperStage("review");
         setStatus("底稿与报告就绪 · 待终审", "warn");
         await renderDeliverableBubble(data, true);
+      } else if (intr.type === "missing_data_resolution") {
+        setStepperStage("exec");
+        setStatus("已达 3 轮检索上限 · 请确认缺失参数", "warn");
+        const missing = Array.isArray(intr.missing_items) ? intr.missing_items : [];
+        const body = createAiBubble(
+          `已完成 ${escapeHtml(intr.rounds_used || 3)} 轮自主检索，仍有关键参数未集齐`,
+          "待补充或确认"
+        );
+        const rowsHtml = missing.map((m, idx) => `
+          <tr>
+            <td><strong>${escapeHtml(m.sku_name)}</strong></td>
+            <td>${escapeHtml(m.label || m.field_name)}</td>
+            <td style="font-size:12px;color:var(--muted);">${escapeHtml(m.reason || "")}</td>
+            <td>
+              <input type="text" class="comment-input" style="margin:0;" data-miss-idx="${idx}" placeholder="输入数值（可选，如 5999 / 5500 / 90 / 支持）"/>
+            </td>
+          </tr>
+        `).join("");
+        body.innerHTML = `
+          <div class="warn-box" style="margin-bottom:10px;">
+            ${escapeHtml(intr.message || "已达到 3 轮检索上限，以下必备字段在公开信源中仍有缺口：")}
+          </div>
+          ${renderAgentTraceCollapsible(intr.agent_trace || [])}
+          <table class="plan-table">
+            <thead><tr><th>机型</th><th>缺失参数</th><th>说明</th><th>手动补足数值</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          <textarea id="missing-manual-note" class="codex-custom-input" rows="2" placeholder="或直接粘贴官网参数文字/补充说明（将自动记录为人工补足证据）…"></textarea>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap;">
+            <button type="button" class="btn" id="miss-abort-btn" style="color:var(--red);border-color:var(--red-bd);">终止本次调研</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn" id="miss-partial-btn">剔除缺失项，仅用已有数据生成</button>
+              <button type="button" class="btn btn-primary" id="miss-submit-btn">提交补足数据并继续生成 →</button>
+            </div>
+          </div>
+        `;
+        scrollChatBottom();
+        const lockBtns = () => {
+          ["#miss-abort-btn", "#miss-partial-btn", "#miss-submit-btn"].forEach((sel) => {
+            const b = body.querySelector(sel);
+            if (b) b.disabled = true;
+          });
+        };
+        body.querySelector("#miss-abort-btn").onclick = () => {
+          lockBtns();
+          resumeRun({ action: "abort" }, "终止本次调研（缺少核心参数）");
+        };
+        body.querySelector("#miss-partial-btn").onclick = () => {
+          lockBtns();
+          resumeRun({ action: "proceed_partial" }, "剔除缺失维度，仅基于已集齐数据生成报告");
+        };
+        body.querySelector("#miss-submit-btn").onclick = () => {
+          const manualSpecs = [];
+          missing.forEach((m, idx) => {
+            const inp = body.querySelector(`[data-miss-idx="${idx}"]`);
+            const val = inp ? inp.value.trim() : "";
+            if (val) {
+              manualSpecs.push({ sku_name: m.sku_name, field_name: m.field_name, value: val });
+            }
+          });
+          const note = (body.querySelector("#missing-manual-note").value || "").trim();
+          lockBtns();
+          resumeRun(
+            { action: "manual_supplement", manual_specs: manualSpecs, manual_note: note },
+            `已手动补足 ${manualSpecs.length} 项数据，继续生成报告`
+          );
+        };
       }
     }
 
@@ -1320,7 +1508,9 @@ _WEB_UI_HTML = """<!doctype html>
       const noEvidence = (detail && detail.report_status === "no_usable_evidence") || (evSources.length === 0 && claims.length === 0);
       const reportSec = (detail && detail.report_sections) || {};
       const writtenReport = (detail && detail.written_report) || reportSec.written_report || null;
+      const agentTrace = (detail && detail.agent_trace) || reportSec.agent_trace || [];
       const execSummary = reportSec.executive_summary || "";
+      const traceCollapsibleHtml = renderAgentTraceCollapsible(agentTrace);
 
       const formatInlineMd = (rawText) => {
         const safe = escapeHtml(rawText || "");
@@ -1334,8 +1524,8 @@ _WEB_UI_HTML = """<!doctype html>
         const tagsHtml = (wr.tags || []).map((t) =>
           `<span style="padding:2px 8px;border-radius:999px;background:#EFF6FF;color:#1D4ED8;font-size:11px;font-weight:600;border:1px solid #BFDBFE;">${escapeHtml(t)}</span>`
         ).join("");
-        const tocList = (wr.toc && wr.toc.length ? wr.toc : wr.sections.map((s) => s.heading)).map((h, i) =>
-          `<div style="font-size:12px;color:var(--cobalt);line-height:1.7;">${i + 1}. ${escapeHtml(h)}</div>`
+        const tocList = (wr.toc && wr.toc.length ? wr.toc : wr.sections.map((s) => s.heading)).map((h) =>
+          `<div style="font-size:12px;color:var(--cobalt);line-height:1.7;">${escapeHtml(h)}</div>`
         ).join("");
         const introParas = String(wr.introduction || "").split(/\\n\\n+/).filter((p) => p.trim()).map((p) =>
           `<p style="margin:0 0 10px;font-size:14px;line-height:1.8;color:var(--ink-2);">${formatInlineMd(p)}</p>`
@@ -1392,10 +1582,10 @@ _WEB_UI_HTML = """<!doctype html>
         </div>
       `).join("");
       body.innerHTML = noEvidence ? `
+        ${traceCollapsibleHtml}
         <div class="warn-box">
           <strong>当前运行没有产出有效信源或结论：</strong><br/>
           ${gaps.length ? gaps.map((g) => `• ${escapeHtml(g)}`).join("<br/>") : "• 未匹配到权威信源。"}<br/>
-          • 请在 <code>.env</code> 中配置 <code>DEEPSEEK_API_KEY</code> 后重启服务以启用全网实时权威检索；或先使用内置样例机型 <code>Xiaomi 15</code> / <code>OPPO Find X8</code> / <code>vivo X200</code>。
         </div>
         ${execSummary ? `<div style="margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:13px;color:var(--ink-2);">${escapeHtml(execSummary)}</div>` : ""}
         <div class="bubble-cta-footer">
@@ -1406,6 +1596,7 @@ _WEB_UI_HTML = """<!doctype html>
           <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">查看完整报告 →</button>
         </div>
       ` : `
+        ${traceCollapsibleHtml}
         ${writtenArticleHtml || (
           (execSummary ? `<div style="margin:0 0 10px;padding:10px 12px;border-radius:8px;background:var(--surface-tint);border:1px solid #BFDBFE;font-size:13px;color:var(--ink);font-weight:600;">${escapeHtml(execSummary)}</div>` : "")
           + (claimPreviewHtml ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">${claimPreviewHtml}</div>` : "")
@@ -1574,6 +1765,7 @@ _WEB_UI_HTML = """<!doctype html>
       const wbUrl = `/runs/${enc}/workbench`;
       document.getElementById("history-preview-frame").src = wbUrl;
 
+      const openChatBtn = document.getElementById("hist-open-chat");
       const dlXlsx = document.getElementById("hist-dl-xlsx");
       const dlDocx = document.getElementById("hist-dl-docx");
       const dlJson = document.getElementById("hist-dl-json");
@@ -1582,7 +1774,51 @@ _WEB_UI_HTML = """<!doctype html>
       dlDocx.href = `/runs/${enc}/export/report.docx`;
       dlJson.href = `/runs/${enc}/export/report.json`;
       openTab.href = wbUrl;
-      [dlXlsx, dlDocx, dlJson, openTab].forEach((el) => el.classList.remove("hidden"));
+      openChatBtn.onclick = () => openHistoryChat(runId);
+      [openChatBtn, dlXlsx, dlDocx, dlJson, openTab].forEach((el) => el.classList.remove("hidden"));
+    }
+
+    async function openHistoryChat(runId) {
+      currentRunId = runId;
+      document.getElementById("run-info").textContent = runId;
+      document.getElementById("rail-active-run").textContent = `run: ${runId}`;
+      document.getElementById("chat-stream").innerHTML = "";
+      switchView("chat");
+      setStepperStage("review");
+      setStatus("正在回放历史对话与分析记录", "ok");
+      try {
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/chat`);
+        const hist = await res.json();
+        const messages = Array.isArray(hist.messages) ? hist.messages : [];
+        messages.forEach((msg) => {
+          if (msg.role === "user") {
+            appendUserBubble(msg.text || "");
+          } else if (msg.role === "assistant") {
+            const b = createAiBubble(msg.title || "AI 阶段响应", msg.badge || "");
+            if (msg.kind === "error") {
+              b.innerHTML = `<div class="error-box">${escapeHtml(msg.text || "")}</div>`;
+            } else if (msg.kind === "plan" && msg.payload && msg.payload.plan) {
+              const p = msg.payload.plan;
+              const rows = (p.candidate_skus || []).map((s) =>
+                `<tr><td><strong>${escapeHtml(s.sku_name)}</strong></td><td>${escapeHtml(s.role || "")}</td><td>${escapeHtml(s.selection_reason || "")}</td></tr>`
+              ).join("");
+              b.innerHTML = `<div style="font-size:12px;margin-bottom:8px;">${escapeHtml(msg.text || "")}</div><table class="plan-table"><thead><tr><th>候选机型</th><th>角色</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table>`;
+            } else {
+              b.innerHTML = `<div style="font-size:13px;color:var(--ink-2);white-space:pre-wrap;">${escapeHtml(msg.text || "")}</div>`;
+            }
+          }
+        });
+        if (hist.agent_trace && hist.agent_trace.length) {
+          const tb = createAiBubble("AI 执行轨迹与代码输出归档", "可追溯");
+          tb.innerHTML = renderAgentTraceCollapsible(hist.agent_trace);
+        }
+        if (hist.written_report && hist.written_report.sections) {
+          await renderDeliverableBubble({ report_status: hist.report_status || "complete" }, false);
+        }
+        scrollChatBottom();
+      } catch (err) {
+        renderErrorBubble("历史对话加载失败", String(err));
+      }
     }
 
     // ==================== WIRE EVENTS & INIT ====================
@@ -1664,7 +1900,84 @@ class WorkflowSessionManager:
             fetcher=self.fetcher,
         )
 
-    def start_run(self, raw_request: str, *, brief_overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _append_chat_event(
+        self,
+        env: LocalIsolatedEnv,
+        *,
+        role: str,
+        kind: str,
+        title: str,
+        badge: str = "",
+        text: str = "",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        rel = "exports/chat_history.json"
+        existing: List[Dict[str, Any]] = []
+        try:
+            raw = env.read_text(rel)
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                existing = parsed
+        except Exception:
+            existing = []
+        existing.append(
+            {
+                "role": role,
+                "kind": kind,
+                "title": title,
+                "badge": badge,
+                "text": text,
+                "payload": payload or {},
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        )
+        env.write_text(rel, json.dumps(existing, ensure_ascii=False, indent=2))
+
+    def _record_state_to_chat(self, env: LocalIsolatedEnv, run_id: str, out: Dict[str, Any]) -> None:
+        formatted = self._format_response(run_id, out)
+        intr = formatted.get("interrupt") or {}
+        if formatted.get("status") == "interrupted" and intr:
+            itype = intr.get("type")
+            if itype == "plan_approval":
+                self._append_chat_event(
+                    env,
+                    role="assistant",
+                    kind="plan",
+                    title=f"已制定第 {intr.get('plan', {}).get('plan_version', 1)} 版研究计划",
+                    badge=str((intr.get("plan") or {}).get("scenario") or ""),
+                    text=str(intr.get("rewritten_prompt") or ""),
+                    payload={"plan": intr.get("plan") or {}},
+                )
+            elif itype == "missing_data_resolution":
+                self._append_chat_event(
+                    env,
+                    role="assistant",
+                    kind="missing_data",
+                    title="达到 3 轮检索上限 · 存在未集齐参数",
+                    badge="待选择",
+                    text=str(intr.get("message") or ""),
+                    payload={"missing_items": intr.get("missing_items") or []},
+                )
+        elif formatted.get("status") == "completed":
+            wr = out.get("written_report") or (out.get("report_sections") or {}).get("written_report") or {}
+            self._append_chat_event(
+                env,
+                role="assistant",
+                kind="deliverable",
+                title=str(wr.get("title") or "竞品分析报告已生成"),
+                badge="已完成",
+                text=str(wr.get("subtitle") or (out.get("report_sections") or {}).get("executive_summary") or ""),
+                payload={"report_status": out.get("report_status")},
+            )
+
+    def start_run(
+        self,
+        raw_request: str,
+        *,
+        brief_overrides: Optional[Dict[str, Any]] = None,
+        auto_publish: bool = False,
+        strict_llm: bool = False,
+    ) -> Dict[str, Any]:
         run_id = f"ui_{uuid.uuid4().hex[:8]}"
         env = create_env_backend(run_id, runs_root=self.runs_root, env_backend=self.env_backend)
         saver, conn = create_sqlite_checkpointer(env)
@@ -1680,11 +1993,28 @@ class WorkflowSessionManager:
             "runs_root": self.runs_root,
             "env_backend": self.env_backend,
             "raw_request": raw_request,
+            "auto_publish_report": bool(auto_publish),
+            "strict_llm": bool(strict_llm),
+            "max_supplementation_rounds": 3,
         }
         if brief_overrides:
             initial_state["brief"] = dict(brief_overrides)
 
-        out = graph.invoke(initial_state, config=config)
+        self._append_chat_event(env, role="user", kind="prompt", title="用户提问", text=raw_request)
+        try:
+            out = graph.invoke(initial_state, config=config)
+        except Exception as exc:
+            self._append_chat_event(
+                env,
+                role="assistant",
+                kind="error",
+                title="执行失败",
+                badge="错误",
+                text=f"{type(exc).__name__}: {exc}",
+            )
+            conn.close()
+            raise
+
         with self._lock:
             self._sessions[run_id] = {
                 "graph": graph,
@@ -1693,6 +2023,7 @@ class WorkflowSessionManager:
                 "conn": conn,
                 "last_state": out,
             }
+        self._record_state_to_chat(env, run_id, out)
         return self._format_response(run_id, out)
 
     def resume_run(self, run_id: str, resume_payload: Any) -> Dict[str, Any]:
@@ -1700,8 +2031,35 @@ class WorkflowSessionManager:
             sess = self._sessions.get(run_id)
         if sess is None:
             raise KeyError(f"Unknown run_id: {run_id}")
-        out = sess["graph"].invoke(Command(resume=resume_payload), config=sess["config"])
+        env = sess["env"]
+        if isinstance(resume_payload, dict):
+            if resume_payload.get("approved") is True:
+                self._append_chat_event(env, role="user", kind="action", title="计划批准", text="批准研究计划并开始自主检索与核算")
+            elif resume_payload.get("approved") is False:
+                self._append_chat_event(env, role="user", kind="action", title="取消计划", text=str(resume_payload.get("reason") or "拒绝研究计划"))
+            elif resume_payload.get("action"):
+                self._append_chat_event(
+                    env,
+                    role="user",
+                    kind="action",
+                    title="缺失参数处置",
+                    text=f"用户选择：{resume_payload.get('action')}",
+                    payload=resume_payload,
+                )
+        try:
+            out = sess["graph"].invoke(Command(resume=resume_payload), config=sess["config"])
+        except Exception as exc:
+            self._append_chat_event(
+                env,
+                role="assistant",
+                kind="error",
+                title="执行失败",
+                badge="错误",
+                text=f"{type(exc).__name__}: {exc}",
+            )
+            raise
         sess["last_state"] = out
+        self._record_state_to_chat(env, run_id, out)
         return self._format_response(run_id, out)
 
     def _find_run_dir(self, run_id: str) -> Optional[Path]:
@@ -1928,17 +2286,62 @@ class WorkflowSessionManager:
     def get_run_detail(self, run_id: str) -> Dict[str, Any]:
         with self._lock:
             sess = self._sessions.get(run_id)
-        if sess is None:
+        if sess is not None:
+            state = sess["last_state"]
+            env = sess["env"]
+            db = RunDatabase(env)
+            ws_ids = list(state.get("worksheet_ids") or [])
+            worksheets = [
+                ws.model_dump()
+                for wid in ws_ids
+                if (ws := db.get_worksheet(wid)) is not None
+            ]
+            evidence_sources = [
+                {
+                    "evidence_id": rec.evidence_id,
+                    "sku_name": rec.sku_name,
+                    "source_type": rec.source_type,
+                    "domain": urlparse(rec.original_url).netloc or rec.source_type,
+                    "original_url": rec.original_url,
+                    "captured_at": rec.captured_at,
+                }
+                for rec in db.list_evidence(exclude_internal=False)
+            ]
+            written_report = state.get("written_report") or (state.get("report_sections") or {}).get("written_report")
+            agent_trace = state.get("agent_trace") or (state.get("report_sections") or {}).get("agent_trace") or []
+            return {
+                "run_id": run_id,
+                "formatted": self._format_response(run_id, state),
+                "brief": dict(state.get("brief") or {}),
+                "plan": dict(state.get("plan") or {}),
+                "report_sections": dict(state.get("report_sections") or {}),
+                "written_report": written_report,
+                "agent_trace": agent_trace,
+                "report_status": state.get("report_status"),
+                "analysis_gaps": list(state.get("analysis_gaps") or []),
+                "plan_version": int(state.get("plan_version") or 1),
+                "report_version": int(state.get("report_version") or 1),
+                "claims": [c.model_dump() for c in db.list_claims()],
+                "recommendations": [r.model_dump() for r in db.list_recommendations()],
+                "worksheets": worksheets,
+                "evidence_sources": evidence_sources,
+                "draft_xlsx_path": state.get("draft_xlsx_path"),
+                "draft_docx_path": state.get("draft_docx_path"),
+                "published_xlsx_path": state.get("published_xlsx_path"),
+                "published_docx_path": state.get("published_docx_path"),
+            }
+
+        # Fallback to persisted disk exports so historical reports can replay deliverables and traces!
+        run_dir = self._find_run_dir(run_id)
+        if run_dir is None:
             raise KeyError(f"Unknown run_id: {run_id}")
-        state = sess["last_state"]
-        env = sess["env"]
-        db = RunDatabase(env)
-        ws_ids = list(state.get("worksheet_ids") or [])
-        worksheets = [
-            ws.model_dump()
-            for wid in ws_ids
-            if (ws := db.get_worksheet(wid)) is not None
-        ]
+        exports_dir = run_dir / "exports"
+        latest_json = _pick_latest_export(exports_dir, ("published_report_v*.json", "draft_report_v*.json"))
+        if latest_json is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        meta = json.loads(latest_json.read_text(encoding="utf-8"))
+        env_disk = LocalIsolatedEnv(run_id=run_id, runs_root=self.runs_root)
+        db_disk = RunDatabase(env_disk)
         evidence_sources = [
             {
                 "evidence_id": rec.evidence_id,
@@ -1948,28 +2351,88 @@ class WorkflowSessionManager:
                 "original_url": rec.original_url,
                 "captured_at": rec.captured_at,
             }
-            for rec in db.list_evidence(exclude_internal=False)
+            for rec in db_disk.list_evidence(exclude_internal=False)
         ]
-        written_report = state.get("written_report") or (state.get("report_sections") or {}).get("written_report")
+        trace_file = exports_dir / "agent_trace.json"
+        trace_disk = meta.get("agent_trace") or (meta.get("report_sections") or {}).get("agent_trace") or []
+        if not trace_disk and trace_file.exists():
+            try:
+                trace_disk = json.loads(trace_file.read_text(encoding="utf-8"))
+            except Exception:
+                trace_disk = []
         return {
             "run_id": run_id,
-            "formatted": self._format_response(run_id, state),
-            "brief": dict(state.get("brief") or {}),
-            "plan": dict(state.get("plan") or {}),
-            "report_sections": dict(state.get("report_sections") or {}),
-            "written_report": written_report,
-            "report_status": state.get("report_status"),
-            "analysis_gaps": list(state.get("analysis_gaps") or []),
-            "plan_version": int(state.get("plan_version") or 1),
-            "report_version": int(state.get("report_version") or 1),
-            "claims": [c.model_dump() for c in db.list_claims()],
-            "recommendations": [r.model_dump() for r in db.list_recommendations()],
-            "worksheets": worksheets,
+            "brief": dict(meta.get("brief") or {}),
+            "plan": dict(meta.get("plan") or {}),
+            "report_sections": dict(meta.get("report_sections") or {}),
+            "written_report": meta.get("written_report") or (meta.get("report_sections") or {}).get("written_report"),
+            "agent_trace": trace_disk,
+            "report_status": meta.get("report_status"),
+            "analysis_gaps": list(meta.get("analysis_gaps") or []),
+            "plan_version": int(meta.get("plan_version") or 1),
+            "report_version": int(meta.get("report_version") or 1),
+            "claims": meta.get("published_claims") or meta.get("claims") or [c.model_dump() for c in db_disk.list_claims()],
+            "recommendations": meta.get("published_recommendations") or meta.get("recommendations") or [r.model_dump() for r in db_disk.list_recommendations()],
+            "worksheets": meta.get("worksheets") or [],
             "evidence_sources": evidence_sources,
-            "draft_xlsx_path": state.get("draft_xlsx_path"),
-            "draft_docx_path": state.get("draft_docx_path"),
-            "published_xlsx_path": state.get("published_xlsx_path"),
-            "published_docx_path": state.get("published_docx_path"),
+        }
+
+    def get_chat_history(self, run_id: str) -> Dict[str, Any]:
+        """Return persisted chat transcript + trace + written_report for live or disk runs."""
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is not None:
+            env = sess["env"]
+            state = sess["last_state"]
+            chat_file = env.resolve_path("exports/chat_history.json")
+            messages: List[Dict[str, Any]] = []
+            if chat_file.exists():
+                messages = json.loads(chat_file.read_text(encoding="utf-8"))
+            return {
+                "run_id": run_id,
+                "messages": messages,
+                "agent_trace": state.get("agent_trace") or (state.get("report_sections") or {}).get("agent_trace") or [],
+                "written_report": state.get("written_report") or (state.get("report_sections") or {}).get("written_report"),
+                "report_status": state.get("report_status") or "complete",
+            }
+        run_dir = self._find_run_dir(run_id)
+        if run_dir is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        exports_dir = run_dir / "exports"
+        chat_file = exports_dir / "chat_history.json"
+        latest_json = _pick_latest_export(exports_dir, ("published_report_v*.json", "draft_report_v*.json"))
+        meta = json.loads(latest_json.read_text(encoding="utf-8")) if latest_json and latest_json.exists() else {}
+        messages = []
+        if chat_file.exists():
+            messages = json.loads(chat_file.read_text(encoding="utf-8"))
+        elif meta:
+            brief = meta.get("brief") or {}
+            if brief.get("core_decision"):
+                messages.append({"role": "user", "kind": "prompt", "text": str(brief.get("core_decision"))})
+            if meta.get("plan"):
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "kind": "plan",
+                        "title": f"研究计划（Plan v{meta.get('plan_version', 1)}）",
+                        "badge": str(brief.get("scenario") or ""),
+                        "text": str(brief.get("core_decision") or ""),
+                        "payload": {"plan": meta["plan"]},
+                    }
+                )
+        trace_file = exports_dir / "agent_trace.json"
+        trace_disk = meta.get("agent_trace") or (meta.get("report_sections") or {}).get("agent_trace") or []
+        if not trace_disk and trace_file.exists():
+            try:
+                trace_disk = json.loads(trace_file.read_text(encoding="utf-8"))
+            except Exception:
+                trace_disk = []
+        return {
+            "run_id": run_id,
+            "messages": messages,
+            "agent_trace": trace_disk,
+            "written_report": meta.get("written_report") or (meta.get("report_sections") or {}).get("written_report"),
+            "report_status": meta.get("report_status") or "complete",
         }
 
     def export_xlsx_bytes(self, run_id: str) -> Tuple[str, bytes]:
@@ -2298,6 +2761,12 @@ class WorkbenchServer:
                     except KeyError:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
                     return
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "chat":
+                    try:
+                        self._send_json(HTTPStatus.OK, manager.get_chat_history(parts[2]))
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    return
                 if len(parts) == 2 and parts[0] == "threads":
                     try:
                         self._send_json(HTTPStatus.OK, manager.protocol_adapter.get_langgraph_thread(parts[1]))
@@ -2420,8 +2889,19 @@ class WorkbenchServer:
                     return
                 if parsed.path == "/api/start":
                     raw_req = str(data.get("raw_request") or "")
-                    res = manager.start_run(raw_req, brief_overrides=data.get("brief"))
-                    self._send_json(HTTPStatus.OK, res)
+                    try:
+                        res = manager.start_run(
+                            raw_req,
+                            brief_overrides=data.get("brief"),
+                            auto_publish=bool(data.get("auto_publish", False)),
+                            strict_llm=bool(data.get("strict_llm", False)),
+                        )
+                        self._send_json(HTTPStatus.OK, res)
+                    except Exception as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": str(exc), "error_type": type(exc).__name__},
+                        )
                     return
                 if parsed.path == "/api/resume":
                     run_id = str(data.get("run_id") or "")
@@ -2430,6 +2910,11 @@ class WorkbenchServer:
                         self._send_json(HTTPStatus.OK, res)
                     except KeyError:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except Exception as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": str(exc), "error_type": type(exc).__name__},
+                        )
                     return
                 parts = [p for p in parsed.path.split("/") if p]
                 if len(parts) == 4 and parts[0] == "threads" and parts[2] == "runs" and parts[3] == "wait":

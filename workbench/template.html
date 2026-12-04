@@ -972,6 +972,14 @@
               </div>
               <div class="card-bd" id="report-sources-box"></div>
             </div>
+
+            <div class="card hidden" id="trace-section">
+              <div class="card-hd">
+                <span class="card-title">AI 思考过程与终端执行轨迹</span>
+                <span class="card-sub">默认折叠，点击展开查看思维链、Python 代码与 CLI 输出</span>
+              </div>
+              <div class="card-bd" id="report-trace-box"></div>
+            </div>
           </div>
 
           <!-- View 2: Standalone Spec Matrix -->
@@ -1608,6 +1616,39 @@
               </div>
             `;
           }).join("")}</div>`;
+        }
+
+        const traceSec = document.getElementById("trace-section");
+        const traceBox = document.getElementById("report-trace-box");
+        const traceList = Array.isArray(sec.agent_trace) ? sec.agent_trace : [];
+        if (traceSec && traceBox) {
+          if (!traceList.length) {
+            traceSec.classList.add("hidden");
+            traceBox.innerHTML = "";
+          } else {
+            traceSec.classList.remove("hidden");
+            traceBox.innerHTML = `
+              <details style="border:1px solid var(--border);border-radius:8px;background:var(--surface-soft);padding:10px 12px;">
+                <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--ink);">展开查看完整思维链、调用代码与 CLI 终端输出（${traceList.length} 步）</summary>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+                  ${traceList.map((it) => {
+                    const codeTxt = it.code || it.command || (it.tool_args && Object.keys(it.tool_args).length ? JSON.stringify(it.tool_args, null, 2) : "");
+                    const outTxt = [it.stdout, it.stderr ? `[stderr]\n${it.stderr}` : ""].filter(Boolean).join("\n");
+                    return `
+                      <div style="border:1px solid var(--border);border-radius:7px;background:var(--surface);padding:9px 11px;">
+                        <div style="font-size:12px;font-weight:700;color:var(--ink);margin-bottom:5px;">
+                          ${escapeHtml(it.title || it.step_type || "步骤")} ${it.round ? `<span class="card-sub">· 第 ${escapeHtml(it.round)} 轮</span>` : ""}
+                        </div>
+                        ${it.reasoning_content ? `<div style="font-size:12px;line-height:1.65;color:#4C1D95;background:#FAF5FF;padding:6px 9px;border-radius:6px;white-space:pre-wrap;">${escapeHtml(it.reasoning_content)}</div>` : ""}
+                        ${codeTxt ? `<pre class="ws-pre">${escapeHtml(codeTxt)}</pre>` : ""}
+                        ${outTxt ? `<pre style="margin:6px 0 0;padding:8px;border-radius:5px;background:var(--surface-soft);border:1px solid var(--border);font-size:11px;white-space:pre-wrap;max-height:220px;overflow:auto;">${escapeHtml(outTxt)}</pre>` : ""}
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </details>
+            `;
+          }
         }
       }
 

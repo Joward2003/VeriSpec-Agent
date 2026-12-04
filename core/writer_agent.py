@@ -698,6 +698,7 @@ class ReportWriterAgent:
     ) -> None:
         self.llm_client = llm_client
         self.registry = PromptRegistry(prompts_path)
+        self.last_reasoning_content: str = ""
 
     def _is_llm_available(self) -> bool:
         if self.llm_client is None:
@@ -722,8 +723,10 @@ class ReportWriterAgent:
         analysis_gaps: Sequence[str],
         export_mode: str = "internal_review",
         report_status: str = "complete",
+        strict_llm: bool = False,
     ) -> WrittenReport:
-        """Produce a grounded, scenario-tailored ``WrittenReport`` with safe fallback."""
+        """Produce a grounded, scenario-tailored ``WrittenReport`` with fail-fast strict option."""
+        self.last_reasoning_content = ""
         template_id = SCENARIO_WRITER_PROMPT_KEYS.get(brief.scenario, "writer_feature_launch")
         ctx = build_writing_context(
             brief=brief,
@@ -738,33 +741,40 @@ class ReportWriterAgent:
         )
 
         report: Optional[WrittenReport] = None
-        if (
-            report_status != "no_usable_evidence"
-            and (ctx["evidence_excerpts"] or ctx["claims"])
-            and self._is_llm_available()
+        if report_status not in {"no_usable_evidence", "aborted_missing_data"} and (
+            ctx["evidence_excerpts"] or ctx["claims"]
         ):
-            try:
-                tpl = self.registry.get(template_id)
-                llm_ctx = dict(ctx)
-                llm_ctx["evidence_excerpts"] = [
-                    {k: v for k, v in ex.items() if k != "plain_excerpt"}
-                    for ex in ctx.get("evidence_excerpts", [])
-                ]
-                sys_prompt, usr_prompt = tpl.render({"writing_context_json": llm_ctx})
-                raw = self.llm_client.complete_json(  # type: ignore[union-attr]
-                    system_prompt=sys_prompt,
-                    user_prompt=usr_prompt,
-                    tools=None,
-                    temperature=0.2,
-                )
-                report = self._parse_llm_report(
-                    raw,
-                    brief=brief,
-                    template_id=template_id,
-                    provider_fallback=str(getattr(self.llm_client, "active_provider", None) or "llm"),
-                )
-            except Exception:
-                report = None
+            if self._is_llm_available():
+                try:
+                    tpl = self.registry.get(template_id)
+                    llm_ctx = dict(ctx)
+                    llm_ctx["evidence_excerpts"] = [
+                        {k: v for k, v in ex.items() if k != "plain_excerpt"}
+                        for ex in ctx.get("evidence_excerpts", [])
+                    ]
+                    sys_prompt, usr_prompt = tpl.render({"writing_context_json": llm_ctx})
+                    raw = self.llm_client.complete_json(  # type: ignore[union-attr]
+                        system_prompt=sys_prompt,
+                        user_prompt=usr_prompt,
+                        tools=None,
+                        temperature=0.2,
+                    )
+                    if isinstance(raw, dict):
+                        self.last_reasoning_content = str(raw.get("_reasoning_content") or "").strip()
+                    report = self._parse_llm_report(
+                        raw,
+                        brief=brief,
+                        template_id=template_id,
+                        provider_fallback=str(getattr(self.llm_client, "active_provider", None) or "llm"),
+                    )
+                    if report is None and strict_llm:
+                        raise RuntimeError("报告撰稿大模型返回的 JSON 缺少必需章节或引言，严格模式下拒绝使用模板兜底。")
+                except Exception as exc:
+                    if strict_llm:
+                        raise RuntimeError(f"报告撰稿大模型调用失败：{exc}") from exc
+                    report = None
+            elif strict_llm:
+                raise RuntimeError("未配置可用大模型 API Key，严格模式下无法执行报告撰稿。")
 
         if report is None:
             report = _build_deterministic_written_report(

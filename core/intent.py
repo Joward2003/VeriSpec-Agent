@@ -59,18 +59,39 @@ _CONCRETE_METRIC_TOKENS = (
 )
 
 _MODEL_ALIASES: List[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(?:xiaomi|小米)\s*15", re.IGNORECASE), "Xiaomi 15"),
-    (re.compile(r"(?:oppo\s*)?find\s*x8", re.IGNORECASE), "OPPO Find X8"),
-    (re.compile(r"(?:vivo\s*)?x200", re.IGNORECASE), "vivo X200"),
+    (re.compile(r"(?:xiaomi|小米)\s*15\s*ultra\b", re.IGNORECASE), "Xiaomi 15 Ultra"),
+    (re.compile(r"(?:xiaomi|小米)\s*15\s*pro\b", re.IGNORECASE), "Xiaomi 15 Pro"),
+    (re.compile(r"(?:xiaomi|小米)\s*15\b(?!\s*(?:pro|ultra|s)\b)", re.IGNORECASE), "Xiaomi 15"),
+    (re.compile(r"(?:oppo\s*)?find\s*x8\s*pro\b", re.IGNORECASE), "OPPO Find X8 Pro"),
+    (re.compile(r"(?:oppo\s*)?find\s*x8\b(?!\s*(?:pro|ultra)\b)", re.IGNORECASE), "OPPO Find X8"),
+    (re.compile(r"(?:vivo\s*)?x200\s*pro\b", re.IGNORECASE), "vivo X200 Pro"),
+    (re.compile(r"(?:vivo\s*)?x200\b(?!\s*(?:pro|ultra|mini)\b)", re.IGNORECASE), "vivo X200"),
     (re.compile(r"\bPhoneA\b", re.IGNORECASE), "PhoneA"),
     (re.compile(r"\bPhoneB\b", re.IGNORECASE), "PhoneB"),
     (re.compile(r"\bPhoneC\b", re.IGNORECASE), "PhoneC"),
 ]
 
 _GENERIC_MODEL_RE = re.compile(
-    r"\b(?:Xiaomi|Redmi|OPPO|vivo|OnePlus|iPhone|Huawei|Honor|Samsung|Phone)\s*[A-Za-z0-9+]+\b",
+    r"\b(?:Apple\s+iPhone|Xiaomi|Redmi|OPPO|vivo|OnePlus|iPhone|Huawei|Honor|Samsung|Phone)"
+    r"(?:\s+[A-Za-z0-9+]+){1,3}\b",
     re.IGNORECASE,
 )
+
+_PRICE_BAND_RE = re.compile(
+    r"(?:中国大陆|国内|CN|全球|海外)?\s*\d{3,5}\s*[-~～至到]\s*\d{3,5}\s*元(?:价位段|档|区间|旗舰市场)?",
+    re.IGNORECASE,
+)
+
+
+def _extract_target_market(text: str, existing: Optional[str] = None) -> str:
+    if existing and str(existing).strip():
+        return str(existing).strip()
+    m = _PRICE_BAND_RE.search(text or "")
+    if m:
+        return " ".join(m.group(0).split())
+    if any(tok in (text or "") for tok in ("中国大陆", "国内", "国行")):
+        return "中国大陆市场"
+    return "目标价位段市场"
 
 
 def _load_category_context(categories_path: Optional[Path] = None) -> str:
@@ -204,7 +225,7 @@ def _heuristic_intent(
         extracted_models.insert(0, str(our_product))
 
     scenario = _infer_scenario(text, existing_brief.get("scenario"))
-    target_market = str(existing_brief.get("target_market") or "CN 3500-4500 元价位段")
+    target_market = _extract_target_market(text, existing_brief.get("target_market"))
     target_users = str(existing_brief.get("target_users") or "主流换机用户")
     audience = str(existing_brief.get("audience") or "产品评审会（PM / MI）")
     constraints = list(existing_brief.get("constraints") or [])
@@ -326,8 +347,9 @@ def recognize_and_rewrite_intent(
     llm_client: Optional[StructuredLLMClient] = None,
     prompt_registry: Optional[PromptRegistry] = None,
     categories_path: Optional[Path] = None,
+    fail_fast: bool = False,
 ) -> IntentRecognitionResult:
-    """Parse user intent and rewrite prompt via SWE-agent YAML template + LLM (with heuristic fallback)."""
+    """Parse user intent and rewrite prompt via SWE-agent YAML template + LLM."""
     brief_ctx = dict(existing_brief or {})
     registry = prompt_registry or PromptRegistry()
     client = llm_client or StructuredLLMClient()
@@ -351,6 +373,7 @@ def recognize_and_rewrite_intent(
                 temperature=0.0,
             )
             provider = str(payload.pop("_provider", client.active_provider))
+            reasoning_txt = str(payload.pop("_reasoning_content", "") or "")
             merged_skus = list(payload.get("candidate_skus") or [])
             for hint in candidate_skus_hint or []:
                 if hint and hint not in merged_skus:
@@ -408,6 +431,10 @@ def recognize_and_rewrite_intent(
                     )
                 sanitized_questions.append(q)
             questions = sanitized_questions
+            resolved_market = _extract_target_market(
+                raw_request,
+                str(payload.get("target_market") or brief_ctx.get("target_market") or ""),
+            )
             rewritten = str(payload.get("rewritten_prompt") or "").strip()
             if not rewritten:
                 rewritten = build_rewritten_prompt(
@@ -416,14 +443,14 @@ def recognize_and_rewrite_intent(
                     scenario=payload.get("scenario"),
                     core_decision=payload.get("core_decision"),
                     candidate_skus=merged_skus,
-                    target_market=str(payload.get("target_market") or "CN 3500-4500 元价位段"),
+                    target_market=resolved_market,
                     focus_metrics=list(payload.get("focus_metrics") or []),
                 )
             return IntentRecognitionResult(
                 our_product=payload.get("our_product"),
                 scenario=payload.get("scenario"),
                 core_decision=payload.get("core_decision"),
-                target_market=str(payload.get("target_market") or brief_ctx.get("target_market") or "CN 3500-4500 元价位段"),
+                target_market=resolved_market,
                 target_users=str(payload.get("target_users") or brief_ctx.get("target_users") or "主流换机用户"),
                 audience=str(payload.get("audience") or brief_ctx.get("audience") or "产品评审会（PM / MI）"),
                 candidate_skus=merged_skus,
@@ -435,9 +462,13 @@ def recognize_and_rewrite_intent(
                 clarification_questions=questions,
                 confidence=float(payload.get("confidence") or 0.9),
                 provider_used=provider,
+                reasoning_content=reasoning_txt,
             )
         except (LLMUnavailableError, ValueError, KeyError, TypeError):
-            pass
+            if fail_fast:
+                raise
+    elif fail_fast:
+        raise LLMUnavailableError("未配置可用大模型 API Key，严格模式禁止退回启发式兜底。")
 
     return _heuristic_intent(
         raw_request=raw_request,

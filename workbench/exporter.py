@@ -172,6 +172,7 @@ def export_workbench_html(
             bc.pop("constraints", None)
             bc.pop("audience", None)
             safe_sections["business_context"] = bc
+            safe_sections.pop("agent_trace", None)
             safe_sections["analysis_gaps"] = list(analysis_gaps or [])
             safe_sections["comparison_set"] = [
                 item

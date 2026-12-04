@@ -190,7 +190,7 @@ class IntentRecognitionResult(BaseModel):
     our_product: Optional[str] = None
     scenario: Optional[ResearchScenario] = None
     core_decision: Optional[str] = None
-    target_market: str = "CN 3500-4500 元价位段"
+    target_market: str = "目标价位段市场"
     target_users: str = "主流换机用户"
     audience: str = "产品评审会（PM / MI）"
     candidate_skus: List[str] = Field(default_factory=list)
@@ -202,6 +202,7 @@ class IntentRecognitionResult(BaseModel):
     clarification_questions: List[ClarificationQuestion] = Field(default_factory=list)
     confidence: float = 0.0
     provider_used: str = "fallback"
+    reasoning_content: str = ""
 
 
 class AuthoritativeSourceHit(BaseModel):

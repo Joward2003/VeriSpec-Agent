@@ -21,7 +21,11 @@ from core.calculator import (
     compute_voc_mention_rate,
     compute_within_sample_support,
 )
-from core.collector import collect_and_parse_isolated, collect_target
+from core.collector import (
+    collect_and_parse_isolated,
+    collect_target,
+    ingest_html_snapshot,
+)
 from core.db import RunDatabase
 from core.env import LocalIsolatedEnv, create_env_backend
 from core.extractor import (
@@ -39,6 +43,7 @@ from core.intent import (
 )
 from core.llm import StructuredLLMClient
 from core.rag import LocalHybridVocIndex
+from core.research_agent import AutonomousResearchAgent
 from core.runner_subagent import SandboxRunnerSubagent, compute_error_fingerprint
 from core.schemas import (
     ActionRecommendation,
@@ -84,6 +89,10 @@ class SpecAuditState(TypedDict, total=False):
     intent_provider: str
     synthesis_provider: str
     writer_provider: str
+    strict_llm: bool
+    auto_publish_report: bool
+    agent_trace: List[Dict[str, Any]]
+    missing_required_items: List[Dict[str, Any]]
     executive_summary: Optional[str]
     written_report: Optional[Dict[str, Any]]
     report_sections: Dict[str, Any]
@@ -346,6 +355,8 @@ def build_specaudit_graph(
         rewritten_prompt = str(state.get("rewritten_prompt") or "").strip()
         intent_provider = str(state.get("intent_provider") or "explicit_brief")
         focus_metrics: List[str] = []
+        agent_trace: List[Dict[str, Any]] = list(state.get("agent_trace") or [])
+        strict_mode = bool(state.get("strict_llm"))
 
         if raw_request or missing_required:
             recognize_ctx = dict(brief_dict)
@@ -356,9 +367,28 @@ def build_specaudit_graph(
                 existing_brief=recognize_ctx,
                 candidate_skus_hint=hint_skus,
                 llm_client=llm_impl,
+                fail_fast=strict_mode,
             )
             intent_provider = intent_res.provider_used
             focus_metrics = list(intent_res.focus_metrics)
+            if intent_res.reasoning_content:
+                agent_trace.append(
+                    {
+                        "round": 0,
+                        "step_type": "reasoning",
+                        "title": "意图识别与需求结构化 · 思维链",
+                        "reasoning_content": intent_res.reasoning_content,
+                        "tool_name": "",
+                        "tool_args": {},
+                        "code": "",
+                        "command": "",
+                        "stdout": intent_res.rewritten_prompt,
+                        "stderr": "",
+                        "exit_code": 0,
+                        "duration_ms": 0,
+                        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                )
 
             for _clarify_round in range(5):
                 still_missing: List[str] = []
@@ -459,7 +489,7 @@ def build_specaudit_graph(
             brief_id=brief_dict.get("brief_id", f"brief_{state['run_id']}"),
             our_product=str(brief_dict["our_product"]),
             scenario=brief_dict["scenario"],
-            target_market=brief_dict.get("target_market", "CN 3500-4500 元价位段"),
+            target_market=brief_dict.get("target_market", "目标价位段市场"),
             target_users=brief_dict.get("target_users", "主流换机用户"),
             core_decision=str(brief_dict["core_decision"]),
             audience=brief_dict.get("audience", "产品评审会（PM / MI）"),
@@ -495,9 +525,10 @@ def build_specaudit_graph(
                     target_market=brief.target_market,
                     focus_metrics=focus_metrics,
                 )
-            hits = searcher_impl.search(seen_skus, rewritten_prompt=rewritten_prompt)
-            targets = searcher_impl.to_source_targets(hits)
-            targets_auto_discovered = True
+            if not (strict_mode and llm_impl.active_provider is not None):
+                hits = searcher_impl.search(seen_skus, rewritten_prompt=rewritten_prompt)
+                targets = searcher_impl.to_source_targets(hits)
+                targets_auto_discovered = True
 
         if not rewritten_prompt:
             rewritten_prompt = build_rewritten_prompt(
@@ -528,6 +559,7 @@ def build_specaudit_graph(
             "plan_approved": False,
             "plan_change_log": list(state.get("plan_change_log") or []),
             "max_claim_rewrites": int(state.get("max_claim_rewrites") or 2),
+            "agent_trace": agent_trace,
         }
         if targets:
             out["source_targets"] = targets
@@ -645,8 +677,172 @@ def build_specaudit_graph(
         gap_records: List[Dict[str, Any]] = list(state.get("gap_records") or [])
         isolation_meta: Dict[str, Any] = {"backend_kind": env.backend_kind}
         targets = list(state.get("source_targets", []))
+        trace: List[Dict[str, Any]] = list(state.get("agent_trace") or [])
+        missing_required_items: List[Dict[str, str]] = []
 
-        if env.backend_kind in ("sandbox", "container") and targets:
+        if bool(state.get("strict_llm")) and llm_impl.active_provider is not None and not targets:
+            brief_obj = ResearchBrief.model_validate(state["brief"])
+            plan_obj = ResearchPlan.model_validate(state["plan"])
+            auto_agent = AutonomousResearchAgent(
+                llm_client=llm_impl,
+                searcher=searcher_impl,
+                fetcher=fetcher,
+            )
+            max_rounds = min(3, max(1, int(state.get("max_supplementation_rounds") or 3)))
+            res_auto = auto_agent.run(
+                brief=brief_obj,
+                plan=plan_obj,
+                env=env,
+                db=db,
+                max_rounds=max_rounds,
+                strict_llm=True,
+            )
+            trace.extend(res_auto.agent_trace)
+            missing_required_items = list(res_auto.missing_required_items)
+
+            if missing_required_items:
+                resolution = interrupt(
+                    {
+                        "type": "missing_data_resolution",
+                        "run_id": state["run_id"],
+                        "rounds_used": res_auto.rounds_used,
+                        "max_rounds": max_rounds,
+                        "plan": plan_obj.model_dump(),
+                        "missing_items": missing_required_items,
+                        "collected_specs": res_auto.collected_specs,
+                        "agent_trace": trace,
+                        "message": f"已完成 {res_auto.rounds_used}/{max_rounds} 轮自主检索与代码核验，仍有 {len(missing_required_items)} 项关键参数未集齐。请选择手动补足、仅用已有数据生成，或终止任务。",
+                    }
+                )
+                act = str(resolution.get("action") or "abort") if isinstance(resolution, dict) else "abort"
+                if act == "manual_supplement":
+                    manual_items = list(resolution.get("manual_specs") or [])
+                    manual_note = str(resolution.get("manual_note") or "").strip()
+                    lines = ["人工补足权威规格与补充说明："]
+                    for mi in manual_items:
+                        if isinstance(mi, dict):
+                            lines.append(
+                                f"- {mi.get('sku_name', '')} | {mi.get('field_name', '')}: {mi.get('value', '')}"
+                            )
+                    if manual_note:
+                        lines.append(f"补充备注：{manual_note}")
+                    raw_html = "<article><h1>人工补足权威参数记录</h1>" + "".join(
+                        f"<p>{ln}</p>" for ln in lines
+                    ) + "</article>"
+                    manual_ev_id = f"src_manual_v{plan_version}"
+                    ingest_html_snapshot(
+                        env,
+                        db,
+                        evidence_id=manual_ev_id,
+                        raw_html=raw_html,
+                        source_type="official_spec",
+                        sku_name=brief_obj.our_product,
+                        original_url="https://manual.verispec.local/supplement",
+                        sensitivity="public",
+                        channel="user_supplement",
+                    )
+                    field_units = {
+                        "price_cny": "CNY",
+                        "ram_gb": "GB",
+                        "storage_gb": "GB",
+                        "display_refresh_hz": "Hz",
+                        "supports_ltpo": "bool",
+                        "battery_mah": "mAh",
+                        "charging_w": "W",
+                    }
+                    saved_manual = 0
+                    for mi in manual_items:
+                        if not isinstance(mi, dict):
+                            continue
+                        sku_m = str(mi.get("sku_name") or "").strip()
+                        fld_m = str(mi.get("field_name") or "").strip()
+                        raw_val = mi.get("value")
+                        if not sku_m or fld_m not in field_units or raw_val in (None, ""):
+                            continue
+                        parsed_val: Any = raw_val
+                        if fld_m == "supports_ltpo":
+                            parsed_val = str(raw_val).strip().lower() in {"1", "true", "yes", "是", "支持", "ltpo"}
+                        elif isinstance(raw_val, str):
+                            digits = "".join(ch for ch in raw_val if ch.isdigit() or ch == ".")
+                            if digits:
+                                parsed_val = float(digits) if "." in digits else int(digits)
+                        db.save_spec(
+                            sku_m,
+                            fld_m,
+                            parsed_val,
+                            field_units[fld_m],
+                            manual_ev_id,
+                            {"channel": "user_supplement", "price_type": "manual"},
+                        )
+                        saved_manual += 1
+                    missing_required_items = []
+                    trace.append(
+                        {
+                            "round": res_auto.rounds_used,
+                            "step_type": "manual_supplement",
+                            "title": f"人工补足核心数据 · {saved_manual} 项",
+                            "reasoning_content": "",
+                            "tool_name": "manual_supplement",
+                            "tool_args": resolution,
+                            "code": "",
+                            "command": "",
+                            "stdout": "\n".join(lines),
+                            "stderr": "",
+                            "exit_code": 0,
+                            "duration_ms": 0,
+                            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        }
+                    )
+                elif act == "proceed_partial":
+                    for item in missing_required_items:
+                        gap_records.append(
+                            {
+                                "code": "max_rounds_missing_required",
+                                "sensitivity": "public",
+                                "internal_message": f"{item.get('sku_name')} 缺少 {item.get('label')}（已达 {max_rounds} 轮上限，用户选择跳过）。",
+                                "public_message": f"{item.get('sku_name')} 缺少 {item.get('label')}（已达 {max_rounds} 轮检索上限，仅基于其余已集齐数据评估）。",
+                            }
+                        )
+                    trace.append(
+                        {
+                            "round": res_auto.rounds_used,
+                            "step_type": "manual_choice",
+                            "title": "用户选择：仅基于已集齐数据生成报告",
+                            "reasoning_content": "",
+                            "tool_name": "",
+                            "tool_args": {},
+                            "code": "",
+                            "command": "",
+                            "stdout": f"已跳过 {len(missing_required_items)} 项未获权威披露的参数，继续合成报告。",
+                            "stderr": "",
+                            "exit_code": 0,
+                            "duration_ms": 0,
+                            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        }
+                    )
+                else:
+                    gaps = [
+                        f"已达 {max_rounds} 轮检索上限且仍有 {len(missing_required_items)} 项关键参数缺失，用户选择终止生成。"
+                    ]
+                    payload_abort = {
+                        "evidence_ids": [e.evidence_id for e in db.list_evidence(exclude_internal=False)],
+                        "usable_evidence_ids": [],
+                        "report_status": "aborted_missing_data",
+                        "gap_records": gap_records,
+                        "analysis_gaps": gaps,
+                        "isolation_meta": isolation_meta,
+                        "agent_trace": trace,
+                        "missing_required_items": missing_required_items,
+                    }
+                    db.record_node_execution("collector", plan_version, payload_abort)
+                    return payload_abort
+
+            all_ev = db.list_evidence(exclude_internal=False)
+            for rec in all_ev:
+                evidence_ids.append(rec.evidence_id)
+                if rec.capture_status != "failed" and _first_nonempty_line(env, rec) is not None:
+                    usable_evidence_ids.append(rec.evidence_id)
+        elif env.backend_kind in ("sandbox", "container") and targets:
             # Execute HTML sanitization, snapshot writing, and spec parsing inside the isolated
             # container / PEP-578 sandbox runtime completely detached from host repo directories.
             batch_results, iso_meta = collect_and_parse_isolated(
@@ -794,6 +990,8 @@ def build_specaudit_graph(
             "gap_records": gap_records,
             "analysis_gaps": gaps,
             "isolation_meta": isolation_meta,
+            "agent_trace": trace,
+            "missing_required_items": missing_required_items,
         }
         db.record_node_execution("collector", plan_version, payload)
         return payload
@@ -1294,6 +1492,7 @@ def build_specaudit_graph(
             export_mode="internal_review",
             executive_summary=state.get("executive_summary"),
         )
+        trace_list = list(state.get("agent_trace") or [])
         writer_agent = ReportWriterAgent(llm_client=llm_impl)
         written_report_obj = writer_agent.write_report(
             brief=brief,
@@ -1305,9 +1504,30 @@ def build_specaudit_graph(
             analysis_gaps=analysis_gaps,
             export_mode="internal_review",
             report_status=state.get("report_status", "complete"),
+            strict_llm=bool(state.get("strict_llm")),
         )
+        if writer_agent.last_reasoning_content:
+            trace_list.append(
+                {
+                    "round": 99,
+                    "step_type": "reasoning",
+                    "title": "长篇图文报告撰写 · 思维链",
+                    "reasoning_content": writer_agent.last_reasoning_content,
+                    "tool_name": "",
+                    "tool_args": {},
+                    "code": "",
+                    "command": "",
+                    "stdout": written_report_obj.title,
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+            )
         written_report_dict = written_report_obj.model_dump()
         report_sections["written_report"] = written_report_dict
+        report_sections["agent_trace"] = trace_list
+        env.write_text("exports/agent_trace.json", json.dumps(trace_list, ensure_ascii=False, indent=2))
 
         report_version = int(state.get("report_version") or 0) + 1
         draft_payload = {
@@ -1324,6 +1544,7 @@ def build_specaudit_graph(
             "scope_expansion_requests": list(state.get("scope_expansion_requests") or []),
             "plan_change_log": list(state.get("plan_change_log") or []),
             "auditor_verdicts": list(state.get("auditor_verdicts") or []),
+            "agent_trace": trace_list,
             "brief": brief.model_dump(),
             "plan": plan.model_dump(),
             "report_sections": report_sections,
@@ -1346,6 +1567,7 @@ def build_specaudit_graph(
             "report_sections": report_sections,
             "written_report": written_report_dict,
             "writer_provider": written_report_obj.writer_provider,
+            "agent_trace": trace_list,
         }
         if enable_html_workbench:
             draft_xlsx = export_worksheets_xlsx(
@@ -1405,17 +1627,28 @@ def build_specaudit_graph(
         report_version = int(state["report_version"])
         plan_version = int(state["plan_version"])
 
-        review_input = interrupt(
-            {
-                "type": "human_review",
-                "run_id": state["run_id"],
-                "plan_version": plan_version,
-                "report_version": report_version,
+        if state.get("auto_publish_report"):
+            review_input: Any = {
                 "report_content_sha256": expected_sha,
-                "draft_report_path": state["draft_report_path"],
-                "claim_ids": state.get("claim_ids", []),
+                "reviewer_name": "auto_publish_pipeline",
+                "export_mode": "internal_review",
+                "decisions": {
+                    cid: {"status": "approved", "comment": "自动发布确认"}
+                    for cid in state.get("claim_ids", [])
+                },
             }
-        )
+        else:
+            review_input = interrupt(
+                {
+                    "type": "human_review",
+                    "run_id": state["run_id"],
+                    "plan_version": plan_version,
+                    "report_version": report_version,
+                    "report_content_sha256": expected_sha,
+                    "draft_report_path": state["draft_report_path"],
+                    "claim_ids": state.get("claim_ids", []),
+                }
+            )
 
         # Version binding anti-overwrite check.
         if (
@@ -1555,6 +1788,8 @@ def build_specaudit_graph(
             ).model_dump()
 
         pub_sections["written_report"] = pub_written_dict
+        pub_trace = [] if export_mode == "external_demo" else list(state.get("agent_trace") or [])
+        pub_sections["agent_trace"] = pub_trace
         pub_payload = {
             "run_id": state["run_id"],
             "plan_version": plan_version,
@@ -1566,6 +1801,7 @@ def build_specaudit_graph(
             "brief": build_export_brief(brief_obj, export_mode),
             "report_sections": pub_sections,
             "written_report": pub_written_dict,
+            "agent_trace": pub_trace,
             "published_claims": publishable_claims,
             "published_recommendations": publishable_recs,
             "excluded_claim_ids": excluded_claim_ids,

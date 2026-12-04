@@ -18,6 +18,7 @@ from langgraph.types import Command
 from core.db import RunDatabase
 from core.env import create_env_backend
 from core.graph import build_specaudit_graph, create_sqlite_checkpointer
+from core.llm import load_dotenv_file
 from workbench.exporter import import_audit_trail_and_publish
 from workbench.server import WorkbenchServer, WorkflowSessionManager
 
@@ -411,6 +412,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_compare_scenarios(runs_root=args.runs_root, env_backend=args.env_backend)
 
     if args.web:
+        import os
+
+        load_dotenv_file(override=True)
+        os.environ.setdefault("SPECAUDIT_LLM_TIMEOUT", "180")
         mgr = WorkflowSessionManager(runs_root=args.runs_root, env_backend=args.env_backend)
         srv = WorkbenchServer(mgr, port=args.port)
         host, port = srv.start(background=True)
