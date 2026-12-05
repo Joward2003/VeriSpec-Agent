@@ -37,6 +37,64 @@ _SCENARIO_SHORT_TAGS: Dict[str, str] = {
     "post_launch_review": "上市后复盘",
 }
 
+_INTERNAL_REF_RE = re.compile(
+    r"(?:\[\s*(?:src|claim|ws)_[a-zA-Z0-9_]+(?:\s*[,，/、;\s]+\s*(?:src|claim|ws)_[a-zA-Z0-9_]+)*\s*\]"
+    r"|\b(?:src|claim|ws)_[a-zA-Z0-9_]+\b)"
+)
+
+
+def strip_internal_ref_tokens(text: Any) -> str:
+    """Remove internal provenance IDs such as [src_003], src_010, claim_001, ws_xxx from prose."""
+    cleaned = _INTERNAL_REF_RE.sub("", str(text or ""))
+    cleaned = re.sub(r"[（(]\s*(?:[,，、;；]|\s)*[)）]", "", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([，。；：！？,.])", r"\1", cleaned)
+    return cleaned.strip()
+
+
+def clean_written_report_refs(report: WrittenReport) -> WrittenReport:
+    """Return a copy of ``report`` with all internal ref tokens removed and markdown regenerated."""
+    clean_sections: List[ReportChapter] = []
+    for sec in report.sections:
+        clean_subs = [
+            ReportSubsection(
+                subheading=strip_internal_ref_tokens(sub.subheading),
+                paragraphs=[strip_internal_ref_tokens(p) for p in sub.paragraphs if strip_internal_ref_tokens(p)],
+                bullet_points=[strip_internal_ref_tokens(b) for b in sub.bullet_points if strip_internal_ref_tokens(b)],
+            )
+            for sub in sec.subsections
+        ]
+        clean_sections.append(
+            ReportChapter(
+                heading=strip_internal_ref_tokens(sec.heading),
+                lead_paragraph=strip_internal_ref_tokens(sec.lead_paragraph),
+                subsections=clean_subs,
+                chart_key=sec.chart_key,
+                takeaway=strip_internal_ref_tokens(sec.takeaway),
+            )
+        )
+    intro_paras = [
+        strip_internal_ref_tokens(p)
+        for p in str(report.introduction or "").split("\n\n")
+        if strip_internal_ref_tokens(p)
+    ]
+    concl_paras = [
+        strip_internal_ref_tokens(p)
+        for p in str(report.conclusion or "").split("\n\n")
+        if strip_internal_ref_tokens(p)
+    ]
+    cleaned = report.model_copy(
+        update={
+            "title": strip_internal_ref_tokens(report.title),
+            "subtitle": strip_internal_ref_tokens(report.subtitle),
+            "introduction": "\n\n".join(intro_paras),
+            "sections": clean_sections,
+            "conclusion": "\n\n".join(concl_paras),
+        }
+    )
+    cleaned.markdown = render_written_report_markdown(cleaned)
+    return cleaned
+
 _INTERNAL_SKU_RE = re.compile(r"\bInternal_[A-Za-z0-9_]+\b")
 _ALLOWED_CHART_KEYS = {"price_comparison", "battery_charging", "spec_coverage", "voc_sentiment"}
 
@@ -797,7 +855,7 @@ class ReportWriterAgent:
 
         if export_mode == "external_demo":
             report = sanitize_written_report_for_external(report, brief)
-        return report
+        return clean_written_report_refs(report)
 
     def revise_report(
         self,
@@ -920,7 +978,7 @@ class ReportWriterAgent:
                 template_id="writer_followup_revision",
             )
             revised.markdown = render_written_report_markdown(revised)
-        return revised
+        return clean_written_report_refs(revised)
 
     def _parse_llm_report(
         self,

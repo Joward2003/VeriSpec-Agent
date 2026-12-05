@@ -1274,12 +1274,11 @@
       }
 
       function formatInlineArticleText(raw) {
-        const safe = escapeHtml(raw || "");
-        return safe
-          .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-          .replace(/\[(src_[a-zA-Z0-9_]+)\]/g, (_m, sid) =>
-            `<button type="button" class="src-chip article-src-jump" data-src="${escapeHtml(sid)}" style="padding:1px 7px;margin:0 2px;vertical-align:baseline;">${escapeHtml(sid)}</button>`
-          );
+        const cleaned = String(raw || "")
+          .replace(/\[\s*(?:src|claim|ws)_[a-zA-Z0-9_]+(?:\s*[,，/、;\s]+\s*(?:src|claim|ws)_[a-zA-Z0-9_]+)*\s*\]/g, "")
+          .replace(/\b(?:src|claim|ws)_[a-zA-Z0-9_]+\b/g, "");
+        return escapeHtml(cleaned)
+          .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
       }
 
       function buildChartSvgHtml(chartKey) {
@@ -1390,7 +1389,7 @@
               <svg viewBox="0 0 600 155" width="100%" role="img" aria-label="信源类型与可审计结论分布图">
                 ${svgRows}
               </svg>
-              <figcaption class="chart-caption">图：入库信源构成与 L1/L2 可审计结论通过分布</figcaption>
+              <figcaption class="chart-caption">图：入库信源构成与核心维度覆盖分布</figcaption>
             </figure>
           `;
         }
@@ -1452,8 +1451,6 @@
             <div class="article-toc-title">本文目录</div>
             <div class="article-toc-links">
               ${tocHtml}
-              <a href="#matrix-section">核心参数对比矩阵</a>
-              <a href="#sources-section">权威信源清单</a>
             </div>
           </nav>
           ${introHtml ? `<section style="margin-bottom:16px;"><h2 class="chapter-heading" style="margin-top:0;">引言</h2><div class="article-prose">${introHtml}</div></section>` : ""}
@@ -1499,6 +1496,16 @@
         `;
 
         renderWrittenArticle(wr);
+
+        const hasFullArticle = Boolean(wr && Array.isArray(wr.sections) && wr.sections.length);
+        ["narrative-report-box", "worksheets-full"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el && el.closest(".card")) el.closest(".card").classList.toggle("hidden", hasFullArticle);
+        });
+        ["matrix-section", "claims-section", "recs-section", "sources-section"].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.classList.toggle("hidden", hasFullArticle);
+        });
 
         const compNames = Array.isArray(sec.comparison_set)
           ? sec.comparison_set.map((item) => (typeof item === "string" ? item : (item && item.sku_name ? `${item.sku_name}（${item.role || "对照"}）` : ""))).filter(Boolean).join("、")

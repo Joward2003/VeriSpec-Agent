@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
@@ -41,7 +42,7 @@ from core.intent import (
     normalize_scenario,
     recognize_and_rewrite_intent,
 )
-from core.llm import StructuredLLMClient
+from core.llm import StructuredLLMClient, llm_stream_context
 from core.rag import LocalHybridVocIndex
 from core.research_agent import AutonomousResearchAgent
 from core.runner_subagent import SandboxRunnerSubagent, compute_error_fingerprint
@@ -343,6 +344,55 @@ def build_specaudit_graph(
         except Exception:
             pass
 
+    _HEADING_SCAN_RE = re.compile(r'"heading"\s*:\s*"([^"]+)"')
+
+    def _run_with_live_cot(
+        state: SpecAuditState,
+        *,
+        step_id: str,
+        title: str,
+        base_phase: str,
+        fn: Callable[[], Any],
+    ) -> Any:
+        if progress_callback is None:
+            return fn()
+
+        def _on_delta(delta: Dict[str, Any]) -> None:
+            r_live = str(delta.get("reasoning_content") or "").strip()
+            c_live = str(delta.get("content") or "").strip()
+            if not (r_live or c_live):
+                return
+            phase_msg = base_phase
+            if c_live:
+                headings = _HEADING_SCAN_RE.findall(c_live)
+                if headings:
+                    phase_msg = f"正在撰写：{headings[-1]}（已生成 {len(c_live)} 字）…"
+                elif not r_live:
+                    phase_msg = f"{base_phase}（已生成 {len(c_live)} 字）…"
+            _emit_progress(
+                state,
+                phase_msg,
+                trace_item={
+                    "step_id": step_id,
+                    "round": 0,
+                    "step_type": "reasoning",
+                    "title": title,
+                    "reasoning_content": r_live or "正在组织结构化内容…",
+                    "tool_name": "",
+                    "tool_args": {},
+                    "code": "",
+                    "command": "",
+                    "stdout": f"正在输出内容（已生成 {len(c_live)} 字符）…" if c_live else "",
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                },
+            )
+
+        with llm_stream_context(_on_delta):
+            return fn()
+
     def _get_env_and_db(state: SpecAuditState) -> Tuple[LocalIsolatedEnv, RunDatabase]:
         return _resolve_env(state, env_factory=env_factory)
 
@@ -378,12 +428,19 @@ def build_specaudit_graph(
                 recognize_ctx["_skip_sku_clarification"] = True
             if memory_hint:
                 recognize_ctx["memory_hint"] = memory_hint
-            intent_res = recognize_and_rewrite_intent(
-                raw_request or brief_dict.get("core_decision") or "",
-                existing_brief=recognize_ctx,
-                candidate_skus_hint=hint_skus,
-                llm_client=llm_impl,
-                fail_fast=strict_mode,
+            _emit_progress(state, "正在解析调研目标、对比机型与业务场景…")
+            intent_res = _run_with_live_cot(
+                state,
+                step_id="intent_live_cot",
+                title="意图识别与需求结构化 · 思维链",
+                base_phase="正在思考调研目标与计划结构",
+                fn=lambda: recognize_and_rewrite_intent(
+                    raw_request or brief_dict.get("core_decision") or "",
+                    existing_brief=recognize_ctx,
+                    candidate_skus_hint=hint_skus,
+                    llm_client=llm_impl,
+                    fail_fast=strict_mode,
+                ),
             )
             intent_provider = intent_res.provider_used
             focus_metrics = list(intent_res.focus_metrics)
@@ -1334,14 +1391,20 @@ def build_specaudit_graph(
         prior_claims = {c.claim_id: c for c in db.list_claims()}
 
         if synthesizer_fn is None:
-            claims, recs, synthesis_provider, exec_summary = synthesize_with_llm(
-                brief,
-                plan,
-                db,
-                env,
-                list(failed_ids),
-                llm_client=llm_impl,
-                rewritten_prompt=str(state.get("rewritten_prompt") or ""),
+            claims, recs, synthesis_provider, exec_summary = _run_with_live_cot(
+                state,
+                step_id="synth_live_cot",
+                title="对比结论提炼 · 思维链",
+                base_phase="正在提炼核心对比结论与决策建议",
+                fn=lambda: synthesize_with_llm(
+                    brief,
+                    plan,
+                    db,
+                    env,
+                    list(failed_ids),
+                    llm_client=llm_impl,
+                    rewritten_prompt=str(state.get("rewritten_prompt") or ""),
+                ),
             )
             if not claims and not failed_ids:
                 claims, recs = _default_synthesizer(brief, plan, db, env, list(failed_ids))
@@ -1520,17 +1583,23 @@ def build_specaudit_graph(
         trace_list = list(state.get("agent_trace") or [])
         _emit_progress(state, "正在撰写结构化商业竞品分析报告并生成导出文档…")
         writer_agent = ReportWriterAgent(llm_client=llm_impl)
-        written_report_obj = writer_agent.write_report(
-            brief=brief,
-            plan=plan,
-            env=env,
-            db=db,
-            claims=claims,
-            recommendations=recs,
-            analysis_gaps=analysis_gaps,
-            export_mode="internal_review",
-            report_status=state.get("report_status", "complete"),
-            strict_llm=bool(state.get("strict_llm")),
+        written_report_obj = _run_with_live_cot(
+            state,
+            step_id="writer_live_cot",
+            title="商业报告主笔 · 思考与撰稿",
+            base_phase="正在撰写商业竞品分析报告",
+            fn=lambda: writer_agent.write_report(
+                brief=brief,
+                plan=plan,
+                env=env,
+                db=db,
+                claims=claims,
+                recommendations=recs,
+                analysis_gaps=analysis_gaps,
+                export_mode="internal_review",
+                report_status=state.get("report_status", "complete"),
+                strict_llm=bool(state.get("strict_llm")),
+            ),
         )
         if writer_agent.last_reasoning_content:
             trace_list.append(

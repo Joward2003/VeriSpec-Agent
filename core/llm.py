@@ -6,13 +6,30 @@ import json
 import math
 import os
 import re
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+_STREAM_HANDLER: ContextVar[Optional[Callable[[Dict[str, Any]], None]]] = ContextVar(
+    "_STREAM_HANDLER", default=None
+)
+
+
+@contextmanager
+def llm_stream_context(handler: Optional[Callable[[Dict[str, Any]], None]]) -> Iterator[None]:
+    """Attach a per-context callback to receive live OpenAI SSE deltas during execution."""
+    token = _STREAM_HANDLER.set(handler)
+    try:
+        yield
+    finally:
+        _STREAM_HANDLER.reset(token)
 
 
 class LLMUnavailableError(RuntimeError):
@@ -163,6 +180,121 @@ class StructuredLLMClient:
             kwargs["transport"] = self.transport
         return httpx.Client(**kwargs)
 
+    def _stream_openai_chat(
+        self,
+        *,
+        url: str,
+        headers: Dict[str, str],
+        payload: Dict[str, Any],
+        on_delta: Callable[[Dict[str, Any]], None],
+    ) -> Dict[str, Any]:
+        """Execute an OpenAI-compatible chat request with SSE streaming and live delta callbacks."""
+        stream_payload = {**payload, "stream": True}
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls_map: Dict[int, Dict[str, Any]] = {}
+        last_emit = 0.0
+
+        def _safe_emit(force: bool = False) -> None:
+            nonlocal last_emit
+            now = time.monotonic()
+            if not force and (now - last_emit) < 0.1:
+                return
+            last_emit = now
+            t_names = [
+                str((tc.get("function") or {}).get("name") or "")
+                for _, tc in sorted(tool_calls_map.items())
+                if str((tc.get("function") or {}).get("name") or "")
+            ]
+            try:
+                on_delta(
+                    {
+                        "reasoning_content": "".join(reasoning_parts),
+                        "content": "".join(content_parts),
+                        "tool_names": t_names,
+                    }
+                )
+            except Exception:
+                pass
+
+        with self._build_http_client() as client:
+            with client.stream("POST", url, headers=headers, json=stream_payload) as resp:
+                resp.raise_for_status()
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "text/event-stream" not in ctype:
+                    raw_bytes = resp.read()
+                    body = json.loads(raw_bytes.decode("utf-8"))
+                    message = body["choices"][0]["message"]
+                    msg_content = str(message.get("content") or "")
+                    msg_reason = str(message.get("reasoning_content") or message.get("reasoning") or "")
+                    msg_tcs = list(message.get("tool_calls") or [])
+                    if msg_reason:
+                        reasoning_parts.append(msg_reason)
+                    if msg_content:
+                        content_parts.append(msg_content)
+                    for idx, tc in enumerate(msg_tcs):
+                        if isinstance(tc, dict):
+                            tool_calls_map[idx] = tc
+                    _safe_emit(force=True)
+                    return {
+                        "content": msg_content,
+                        "reasoning_content": msg_reason,
+                        "tool_calls": msg_tcs,
+                        "function_call": message.get("function_call"),
+                    }
+
+                for line in resp.iter_lines():
+                    if not line:
+                        continue
+                    stripped = line.strip()
+                    if not stripped.startswith("data:"):
+                        continue
+                    data_str = stripped[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = (choices[0] or {}).get("delta") or {}
+                    r_tok = delta.get("reasoning_content") or delta.get("reasoning")
+                    if isinstance(r_tok, str) and r_tok:
+                        reasoning_parts.append(r_tok)
+                    c_tok = delta.get("content")
+                    if isinstance(c_tok, str) and c_tok:
+                        content_parts.append(c_tok)
+                    for tc_delta in (delta.get("tool_calls") or []):
+                        if not isinstance(tc_delta, dict):
+                            continue
+                        idx = int(tc_delta.get("index", 0))
+                        entry = tool_calls_map.setdefault(
+                            idx,
+                            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                        )
+                        if tc_delta.get("id"):
+                            entry["id"] = str(tc_delta["id"])
+                        if tc_delta.get("type"):
+                            entry["type"] = str(tc_delta["type"])
+                        fn_d = tc_delta.get("function") or {}
+                        if isinstance(fn_d, dict):
+                            if fn_d.get("name"):
+                                entry["function"]["name"] += str(fn_d["name"])
+                            if fn_d.get("arguments"):
+                                entry["function"]["arguments"] += str(fn_d["arguments"])
+                    _safe_emit(force=False)
+
+        _safe_emit(force=True)
+        ordered_tcs = [tc for _, tc in sorted(tool_calls_map.items())]
+        return {
+            "content": "".join(content_parts),
+            "reasoning_content": "".join(reasoning_parts),
+            "tool_calls": ordered_tcs,
+            "function_call": None,
+        }
+
     def _call_openai(self, *, system_prompt: str, user_prompt: str, temperature: float) -> Dict[str, Any]:
         url = f"{self.config.openai_base_url}/chat/completions"
         payload = {
@@ -178,15 +310,24 @@ class StructuredLLMClient:
             "Authorization": f"Bearer {self.config.openai_api_key}",
             "Content-Type": "application/json",
         }
+        stream_handler = _STREAM_HANDLER.get()
         try:
-            with self._build_http_client() as client:
-                resp = client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                body = resp.json()
-            message = body["choices"][0]["message"]
+            if stream_handler is not None:
+                message = self._stream_openai_chat(
+                    url=url,
+                    headers=headers,
+                    payload=payload,
+                    on_delta=stream_handler,
+                )
+            else:
+                with self._build_http_client() as client:
+                    resp = client.post(url, headers=headers, json=payload)
+                    resp.raise_for_status()
+                    body = resp.json()
+                message = body["choices"][0]["message"]
             if message.get("tool_calls") or message.get("function_call"):
                 raise LLMUnavailableError("Zero-Tool violation: model requested a tool.")
-            parsed = extract_json_object(message["content"])
+            parsed = extract_json_object(str(message.get("content") or ""))
             parsed.setdefault("_provider", f"openai:{self.config.openai_model}")
             reasoning = message.get("reasoning_content")
             if isinstance(reasoning, str) and reasoning.strip():
@@ -224,12 +365,21 @@ class StructuredLLMClient:
             "Authorization": f"Bearer {self.config.openai_api_key}",
             "Content-Type": "application/json",
         }
+        stream_handler = _STREAM_HANDLER.get()
         try:
-            with self._build_http_client() as client:
-                resp = client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                body = resp.json()
-            message = body["choices"][0]["message"]
+            if stream_handler is not None:
+                message = self._stream_openai_chat(
+                    url=url,
+                    headers=headers,
+                    payload=payload,
+                    on_delta=stream_handler,
+                )
+            else:
+                with self._build_http_client() as client:
+                    resp = client.post(url, headers=headers, json=payload)
+                    resp.raise_for_status()
+                    body = resp.json()
+                message = body["choices"][0]["message"]
             return {
                 "content": str(message.get("content") or ""),
                 "reasoning_content": str(message.get("reasoning_content") or ""),

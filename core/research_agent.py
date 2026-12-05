@@ -17,7 +17,7 @@ import httpx
 from core.collector import ingest_html_snapshot
 from core.db import RunDatabase
 from core.env import LocalIsolatedEnv
-from core.llm import LLMUnavailableError, StructuredLLMClient
+from core.llm import LLMUnavailableError, StructuredLLMClient, llm_stream_context
 from core.schemas import ResearchBrief, ResearchPlan
 from core.search import AuthoritativeSourceSearcher, extract_domain
 
@@ -334,12 +334,53 @@ class AutonomousResearchAgent:
 
         for turn_idx in range(1, max_tool_turns + 1):
             t0 = time.monotonic()
-            try:
-                resp = self.llm_client.complete_with_tools(
-                    messages=messages,
-                    tools=RESEARCH_TOOLS,
-                    temperature=0.15,
+            cot_step_id = f"r{logical_round}_t{turn_idx}_cot"
+
+            def _on_tool_llm_delta(
+                delta: Dict[str, Any],
+                cot_step_id: str = cot_step_id,
+                logical_round: int = logical_round,
+                t0: float = t0,
+            ) -> None:
+                r_live = str(delta.get("reasoning_content") or "").strip()
+                c_live = str(delta.get("content") or "").strip()
+                if not (r_live or c_live):
+                    return
+                live_entry = {
+                    "step_id": cot_step_id,
+                    "round": logical_round,
+                    "step_type": "reasoning",
+                    "title": f"第 {logical_round} 轮 · 模型思考与决策",
+                    "reasoning_content": r_live or c_live,
+                    "tool_name": "",
+                    "tool_args": {},
+                    "code": "",
+                    "command": "",
+                    "stdout": c_live if r_live and c_live else "",
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": int((time.monotonic() - t0) * 1000),
+                    "timestamp": _now_iso(),
+                }
+                self._emit_progress(
+                    f"第 {logical_round}/{capped_rounds} 轮 · AI 正在推演检索与核验方案…",
+                    trace_item=live_entry,
                 )
+
+            try:
+                if self.progress_callback is not None:
+                    with llm_stream_context(_on_tool_llm_delta):
+                        resp = self.llm_client.complete_with_tools(
+                            messages=messages,
+                            tools=RESEARCH_TOOLS,
+                            temperature=0.15,
+                        )
+                else:
+                    resp = self.llm_client.complete_with_tools(
+                        messages=messages,
+                        tools=RESEARCH_TOOLS,
+                        temperature=0.15,
+                    )
             except Exception as exc:
                 if strict_llm:
                     raise LLMUnavailableError(f"第 {logical_round} 轮自主检索大模型调用失败：{exc}") from exc
@@ -352,6 +393,7 @@ class AutonomousResearchAgent:
 
             if reasoning_txt or (assistant_text and not tool_calls):
                 r_entry = {
+                    "step_id": cot_step_id,
                     "round": logical_round,
                     "step_type": "reasoning",
                     "title": f"第 {logical_round} 轮 · 模型思考与决策",
@@ -398,7 +440,7 @@ class AutonomousResearchAgent:
 
             should_stop = False
             saw_search_in_turn = False
-            for tc in tool_calls:
+            for tc_idx, tc in enumerate(tool_calls):
                 fn = tc.get("function") or {}
                 fn_name = str(fn.get("name") or "")
                 raw_args = fn.get("arguments") or "{}"
@@ -410,6 +452,7 @@ class AutonomousResearchAgent:
                 step_t0 = time.monotonic()
                 tool_result: Dict[str, Any]
                 step_entry: Dict[str, Any] = {
+                    "step_id": f"r{logical_round}_t{turn_idx}_tool_{tc_idx}",
                     "round": logical_round,
                     "step_type": fn_name or "tool",
                     "title": fn_name,
@@ -418,7 +461,7 @@ class AutonomousResearchAgent:
                     "tool_args": args,
                     "code": "",
                     "command": "",
-                    "stdout": "",
+                    "stdout": "正在执行中…",
                     "stderr": "",
                     "exit_code": 0,
                     "duration_ms": 0,
@@ -436,7 +479,10 @@ class AutonomousResearchAgent:
                     rem_total = max(0, max_total_searches_round - total_searches_this_round)
                     allowed_n = min(len(queries), rem_sku, rem_total)
                     step_entry["title"] = f"联网搜索 · {sku} ({stype})"
-                    self._emit_progress(f"正在检索「{sku}」的权威参数与口碑信息（第 {logical_round}/{capped_rounds} 轮）…")
+                    self._emit_progress(
+                        f"正在检索「{sku}」的权威参数与口碑信息（第 {logical_round}/{capped_rounds} 轮）…",
+                        trace_item=dict(step_entry),
+                    )
                     if allowed_n <= 0:
                         tool_result = {
                             "provider": self.searcher.resolve_provider() or "none",
@@ -468,7 +514,10 @@ class AutonomousResearchAgent:
                     sku = str(args.get("sku_name") or brief.our_product)
                     stype = _map_source_type(str(args.get("source_type") or "official_spec"))
                     step_entry["title"] = f"抓取网页 · {url[:60]}"
-                    self._emit_progress(f"正在抓取网页详情（{extract_domain(url) or sku}）…")
+                    self._emit_progress(
+                        f"正在抓取网页详情（{extract_domain(url) or sku}）…",
+                        trace_item=dict(step_entry),
+                    )
                     tool_result, ev_counter = self._exec_fetch_url(
                         env=env,
                         db=db,
@@ -486,7 +535,10 @@ class AutonomousResearchAgent:
                     step_entry["step_type"] = "python"
                     step_entry["title"] = f"Python 脚本 · {purpose}"
                     step_entry["code"] = code
-                    self._emit_progress(f"正在运行数据处理与参数提取脚本：{purpose}…")
+                    self._emit_progress(
+                        f"正在运行数据处理与参数提取脚本：{purpose}…",
+                        trace_item=dict(step_entry),
+                    )
                     tool_result = self._exec_python(env, script_seq, code)
                     step_entry["stdout"] = str(tool_result.get("stdout") or "")
                     step_entry["stderr"] = str(tool_result.get("stderr") or "")
@@ -498,7 +550,10 @@ class AutonomousResearchAgent:
                     step_entry["step_type"] = "shell"
                     step_entry["title"] = f"CLI 终端 · {purpose}"
                     step_entry["command"] = cmd
-                    self._emit_progress(f"正在核对已采集的本地网页文本：{purpose}…")
+                    self._emit_progress(
+                        f"正在核对已采集的本地网页文本：{purpose}…",
+                        trace_item=dict(step_entry),
+                    )
                     tool_result = self._exec_shell(env, cmd)
                     step_entry["stdout"] = str(tool_result.get("stdout") or "")
                     step_entry["stderr"] = str(tool_result.get("stderr") or "")
@@ -507,14 +562,17 @@ class AutonomousResearchAgent:
                 elif fn_name == "save_specs":
                     specs_in = list(args.get("specs") or [])
                     step_entry["title"] = f"参数入库 · {len(specs_in)} 项"
-                    self._emit_progress(f"正在校验并入库 {len(specs_in)} 项实证规格参数…")
+                    self._emit_progress(
+                        f"正在校验并入库 {len(specs_in)} 项实证规格参数…",
+                        trace_item=dict(step_entry),
+                    )
                     tool_result = self._exec_save_specs(db, specs_in)
                     step_entry["stdout"] = json.dumps(tool_result, ensure_ascii=False)
 
                 elif fn_name == "finish_research":
                     finished_payload = dict(args)
                     step_entry["title"] = "完成研究门禁评估"
-                    self._emit_progress("已完成证据与规格盘点，准备进入对比计算阶段…")
+                    self._emit_progress("已完成证据与规格盘点，准备进入对比计算阶段…", trace_item=dict(step_entry))
                     tool_result = {"acknowledged": True, "summary": str(args.get("summary") or "")}
                     step_entry["stdout"] = json.dumps(finished_payload, ensure_ascii=False, indent=2)
                     should_stop = True

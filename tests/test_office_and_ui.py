@@ -131,7 +131,7 @@ def test_e2e_generates_valid_xlsx_and_docx_and_embeds_in_workbench(tmp_path: Pat
     assert "xl/worksheets/_rels/sheet4.xml.rels" in xlsx_members
     assert "https://" in xlsx_members["xl/worksheets/_rels/sheet4.xml.rels"].decode("utf-8")
 
-    # Verify .docx OOXML structure, chart image & 7 editorial sections
+    # Verify .docx OOXML structure, chart image & clean editorial prose (no recalc / src_xxx clutter)
     docx_members = _assert_all_zip_xml_wellformed(pub_docx)
     assert "word/document.xml" in docx_members
     assert "word/_rels/document.xml.rels" in docx_members
@@ -139,19 +139,11 @@ def test_e2e_generates_valid_xlsx_and_docx_and_embeds_in_workbench(tmp_path: Pat
     assert docx_members["word/media/chart1.png"].startswith(b"\x89PNG\r\n\x1a\n")
 
     doc_text = docx_members["word/document.xml"].decode("utf-8")
-    for heading in (
-        "1. 执行摘要",
-        "2. 调研目标",
-        "3. 数据与方法",
-        "4. 竞品对照",
-        "5. 关键发现",
-        "6. 建议与核验",
-        "7. 附录与信源",
-    ):
+    for heading in ("本文目录", "引言", "结语"):
         assert heading in doc_text, f"Missing docx section: {heading}"
-    assert "FEF3C7" in doc_text
+    assert "复算" not in doc_text
+    assert "src_0" not in doc_text
     assert "SpecAudit" in doc_text
-    assert "https://" in docx_members["word/_rels/document.xml.rels"].decode("utf-8")
 
     # Verify HTML workbench contains redesigned shell, AuditTrailExport fields, and valid Office payloads
     html_text = pub_html.read_text(encoding="utf-8")

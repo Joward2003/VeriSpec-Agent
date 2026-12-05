@@ -22,6 +22,7 @@ from core.schemas import (
 )
 from core.synthesizer import SCENARIO_LABELS, first_nonempty_line
 from core.verifier import is_claim_exportable, is_claim_publishable
+from core.writer_agent import strip_internal_ref_tokens
 
 _INVALID_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -789,7 +790,6 @@ def export_report_docx(
     )
     brief: ResearchBrief = ctx["brief"]
     is_external: bool = ctx["is_external"]
-    ev_by_id: Dict[str, EvidenceRecord] = ctx["ev_by_id"]
 
     ext_rels: List[Tuple[str, str]] = []
 
@@ -824,11 +824,10 @@ def export_report_docx(
 
     def _scrub(text: Any) -> str:
         val = "" if text is None else str(text)
-        if not is_external:
-            return val
-        for term in forbidden_terms:
-            val = val.replace(term, "[内部信息已脱敏]")
-        return val
+        if is_external:
+            for term in forbidden_terms:
+                val = val.replace(term, "[内部信息已脱敏]")
+        return strip_internal_ref_tokens(val)
 
     n_skus = len(ctx["spec_rows"]) or len(ctx["candidate_skus"])
     default_title = f"{n_skus}款机型竞品调研报告" if n_skus else f"{brief.our_product} 竞品调研报告"
@@ -856,124 +855,54 @@ def export_report_docx(
                     _docx_p(_docx_run(f"  ·  {_scrub(item)}", color="2459C8", size_half_pts=18), shading_fill="F8FAFC", space_after=30)
                 )
 
-    sku_names_txt = "、".join(str(s.get("sku_name") or "") for s in ctx["candidate_skus"]) or brief.our_product
-    meta_rows = [
-        ["业务场景", SCENARIO_LABELS.get(brief.scenario, brief.scenario)],
-        ["对照样本", sku_names_txt],
-        ["核心问题", brief.core_decision],
-        ["目标人群", brief.target_users],
-    ]
-    if not is_external:
-        meta_rows.append(["适用读者", brief.audience])
-    body_parts.append(_docx_table(["报告信息", "范围与口径"], meta_rows, [2400, 6800]))
-
     def _h2(heading: str) -> str:
         return _docx_p(_docx_run(heading, bold=True, color="111827", size_half_pts=26), space_before=200, space_after=80)
 
-    # 1. 执行摘要 / 引言
-    body_parts.append(_h2("1. 执行摘要"))
-    intro_text = _scrub(wr_data.get("introduction") or "")
-    if intro_text.strip():
-        body_parts.append(_docx_p(_docx_run("引言", bold=True, color="14243A", size_half_pts=22), space_before=40, space_after=60))
-        for para in [p.strip() for p in intro_text.split("\n\n") if p.strip()]:
-            body_parts.append(_docx_p(_docx_run(para, color="1F2937", size_half_pts=20), space_after=100))
-    claims: List[AuditableClaim] = ctx["claims"]
-    if claims:
-        for c in claims:
-            body_parts.append(_docx_p(_docx_run(f"• {c.claim_text}", size_half_pts=20), space_after=80))
-    elif not intro_text.strip():
-        body_parts.append(_docx_p(_docx_run("当前条件下暂无已发布结论，请先完成计划确认与人工终审。", color="64748B", size_half_pts=20)))
-
-    # 2. 调研目标
-    body_parts.append(_h2("2. 调研目标"))
-    body_parts.append(
-        _docx_p(
-            _docx_run(
-                f"围绕 {brief.our_product} 的核心业务判断（{brief.core_decision}），在 {brief.target_market} 口径下建立可追溯、可复算的样本基准。",
-                size_half_pts=20,
-            )
-        )
-    )
-
-    # 3. 数据与方法
-    body_parts.append(_h2("3. 数据与方法"))
-    body_parts.append(
-        _docx_p(
-            _docx_run(
-                "所有对照价格、硬件规格与用户口碑均来自保存的离线网页快照与官方公开资料；量化差异全部经 Python 确定性核算底稿生成并接受 L1 硬校验与 L2 独立审计。",
-                size_half_pts=20,
-            )
-        )
-    )
-    for gap in (analysis_gaps or []):
-        body_parts.append(_docx_p(_docx_run(f"口径缺口提示：{gap}", color="92400E", size_half_pts=18), shading_fill="FEF3C7"))
-
-    # 4. 竞品对照
-    body_parts.append(_h2("4. 竞品对照"))
+    _ = _register_link
     chart_png = render_comparison_chart_png(ctx["spec_rows"])
-    if chart_png is not None:
-        body_parts.append(
-            _docx_p(
-                '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" '
-                'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
-                '<wp:extent cx="5600000" cy="1950000"/>'
-                '<wp:docPr id="1" name="ComparisonChart"/>'
-                '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-                '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-                '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-                '<pic:nvPicPr><pic:cNvPr id="1" name="chart1.png"/><pic:cNvPicPr/></pic:nvPicPr>'
-                '<pic:blipFill><a:blip r:embed="rIdChart1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
-                '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5600000" cy="1950000"/></a:xfrm>'
-                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
-                '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>',
-                align="center",
-                space_after=60,
-            )
-        )
-        body_parts.append(
-            _docx_p(
-                _docx_run("图 1 同版本官方首发价与标注电池容量对照（琥珀色标出最低首发价与最大电池容量）", color="64748B", size_half_pts=17),
-                align="center",
-                space_after=120,
-            )
-        )
+    chart_drawing_xml = (
+        '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+        '<wp:extent cx="5600000" cy="1950000"/>'
+        '<wp:docPr id="1" name="ComparisonChart"/>'
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        '<pic:nvPicPr><pic:cNvPr id="1" name="chart1.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+        '<pic:blipFill><a:blip r:embed="rIdChart1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5600000" cy="1950000"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+        '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+    )
 
-    if ctx["spec_rows"]:
-        matrix_rows: List[List[str]] = []
-        for sr in ctx["spec_rows"]:
-            ev_id = str(sr["evidence_id"] or "-")
-            url = str(sr["original_url"] or "")
-            rid = _register_link(url) if url else None
-            ev_cell = (
-                _docx_p(_docx_hyperlink(rid, ev_id, size_half_pts=18), space_after=0)
-                if rid
-                else ev_id
-            )
-            ltpo_txt = "支持" if sr["supports_ltpo"] is True else ("不支持" if sr["supports_ltpo"] is False else "N/A")
-            price_txt = f"{int(sr['price_cny']):,} 元" if isinstance(sr["price_cny"], (int, float)) else "N/A"
-            bat_txt = f"{int(sr['battery_mah']):,} mAh" if isinstance(sr["battery_mah"], (int, float)) else "N/A"
-            chg_txt = f"{int(sr['charging_w'])} W" if isinstance(sr["charging_w"], (int, float)) else "N/A"
-            hz_txt = f"{int(sr['display_refresh_hz'])} Hz" if isinstance(sr["display_refresh_hz"], (int, float)) else "-"
-            matrix_rows.append([sr["sku_name"], price_txt, hz_txt, ltpo_txt, bat_txt, chg_txt, ev_cell])
-        body_parts.append(
-            _docx_table(
-                ["机型", "首发价", "刷新率", "120Hz LTPO", "电池容量", "标注快充", "证据"],
-                matrix_rows,
-                [1800, 1300, 1100, 1300, 1400, 1200, 1100],
-            )
-        )
-
-    # Full multi-paragraph editorial chapters generated by ReportWriterAgent
     if has_written:
-        for ch in (wr_data.get("sections") or []):
-            if not isinstance(ch, dict):
-                continue
+        intro_text = _scrub(wr_data.get("introduction") or "")
+        if intro_text.strip():
+            body_parts.append(_h2("引言"))
+            for para in [p.strip() for p in intro_text.split("\n\n") if p.strip()]:
+                body_parts.append(_docx_p(_docx_run(para, color="1F2937", size_half_pts=20), space_after=100))
+
+        sections_list = [s for s in (wr_data.get("sections") or []) if isinstance(s, dict)]
+        chart_placed = False
+        for sec_idx, ch in enumerate(sections_list):
             ch_heading = _scrub(ch.get("heading") or "")
             if ch_heading:
                 body_parts.append(_h2(ch_heading))
             lead_p = _scrub(ch.get("lead_paragraph") or "").strip()
             if lead_p:
                 body_parts.append(_docx_p(_docx_run(lead_p, color="1F2937", size_half_pts=20), space_after=90))
+            if chart_png is not None and not chart_placed:
+                ck = ch.get("chart_key")
+                if ck in {"price_comparison", "battery_charging"} or sec_idx == min(1, len(sections_list) - 1):
+                    body_parts.append(_docx_p(chart_drawing_xml, align="center", space_after=60))
+                    body_parts.append(
+                        _docx_p(
+                            _docx_run("图 1 同版本官方首发价与电池容量横向对照", color="64748B", size_half_pts=17),
+                            align="center",
+                            space_after=120,
+                        )
+                    )
+                    chart_placed = True
             for sub in (ch.get("subsections") or []):
                 if not isinstance(sub, dict):
                     continue
@@ -999,95 +928,68 @@ def export_report_docx(
                         space_after=120,
                     )
                 )
+
         conclusion_txt = _scrub(wr_data.get("conclusion") or "").strip()
         if conclusion_txt:
             body_parts.append(_h2("结语"))
             for para in [p.strip() for p in conclusion_txt.split("\n\n") if p.strip()]:
                 body_parts.append(_docx_p(_docx_run(para, color="1F2937", size_half_pts=20), space_after=90))
+    else:
+        sku_names_txt = "、".join(str(s.get("sku_name") or "") for s in ctx["candidate_skus"]) or brief.our_product
+        meta_rows = [
+            ["业务场景", SCENARIO_LABELS.get(brief.scenario, brief.scenario)],
+            ["对照样本", sku_names_txt],
+            ["核心问题", _scrub(brief.core_decision)],
+            ["目标人群", _scrub(brief.target_users)],
+        ]
+        if not is_external:
+            meta_rows.append(["适用读者", _scrub(brief.audience)])
+        body_parts.append(_docx_table(["报告信息", "范围与口径"], meta_rows, [2400, 6800]))
 
-    # 5. 关键发现
-    body_parts.append(_h2("5. 关键发现"))
-    for c in claims:
-        spans_txt = ", ".join(sp.evidence_id for sp in c.evidence_spans)
-        body_parts.append(
-            _docx_p(
-                _docx_run(f"[{c.claim_id}] ", bold=True, color="2459C8", size_half_pts=20)
-                + _docx_run(c.claim_text, size_half_pts=20)
-                + _docx_run(f"（证据：{spans_txt}）", color="64748B", size_half_pts=18),
-                space_after=60,
-            )
-        )
-        if c.limitations_and_counterexamples:
+        claims: List[AuditableClaim] = ctx["claims"]
+        body_parts.append(_h2("引言"))
+        if claims:
+            for c in claims:
+                body_parts.append(_docx_p(_docx_run(f"• {_scrub(c.claim_text)}", size_half_pts=20), space_after=80))
+        else:
+            body_parts.append(_docx_p(_docx_run("当前条件下暂无已发布结论，请先完成研究计划批准。", color="64748B", size_half_pts=20)))
+
+        if chart_png is not None:
+            body_parts.append(_docx_p(chart_drawing_xml, align="center", space_after=60))
             body_parts.append(
                 _docx_p(
-                    _docx_run(f"  边界/反例：{'；'.join(c.limitations_and_counterexamples)}", color="64748B", size_half_pts=18),
-                    space_after=90,
+                    _docx_run("图 1 同版本官方首发价与电池容量横向对照", color="64748B", size_half_pts=17),
+                    align="center",
+                    space_after=120,
+                )
+            )
+        if ctx["spec_rows"]:
+            matrix_rows: List[List[str]] = []
+            for sr in ctx["spec_rows"]:
+                ltpo_txt = "支持" if sr["supports_ltpo"] is True else ("不支持" if sr["supports_ltpo"] is False else "未公开")
+                price_txt = f"{int(sr['price_cny']):,} 元" if isinstance(sr["price_cny"], (int, float)) else "未公开"
+                bat_txt = f"{int(sr['battery_mah']):,} mAh" if isinstance(sr["battery_mah"], (int, float)) else "未公开"
+                chg_txt = f"{int(sr['charging_w'])} W" if isinstance(sr["charging_w"], (int, float)) else "未公开"
+                hz_txt = f"{int(sr['display_refresh_hz'])} Hz" if isinstance(sr["display_refresh_hz"], (int, float)) else "-"
+                matrix_rows.append([sr["sku_name"], price_txt, hz_txt, ltpo_txt, bat_txt, chg_txt])
+            body_parts.append(
+                _docx_table(
+                    ["机型", "首发价", "刷新率", "120Hz LTPO", "电池容量", "标注快充"],
+                    matrix_rows,
+                    [2000, 1400, 1300, 1500, 1500, 1500],
                 )
             )
 
-    # 6. 建议与核验
-    body_parts.append(_h2("6. 建议与核验"))
-    recs: List[ActionRecommendation] = ctx["recs"]
-    for rec in recs:
-        body_parts.append(
-            _docx_p(
-                _docx_run(f"[{rec.action_tag}] ", bold=True, color="14243A", size_half_pts=20)
-                + _docx_run(rec.recommendation_text, size_half_pts=20),
-                space_after=60,
-            )
-        )
-        body_parts.append(
-            _docx_p(
-                _docx_run(f"  预期收益：{rec.expected_benefit} | 取舍：{rec.tradeoffs} | 验证条件：{rec.validation_conditions}", color="475569", size_half_pts=18),
-                space_after=100,
-            )
-        )
-
-    for idx, ws in enumerate(ctx["worksheets"], start=1):
-        ev_refs = ", ".join(str(inp["evidence_id"]) for inp in ws.input_records if inp.get("evidence_id"))
-        body_parts.append(
-            _docx_p(
-                _docx_run(f"复算 {idx}  ", bold=True, color="14243A", size_half_pts=19)
-                + _docx_run(f"{ws.formula} = {ws.result} {ws.unit}", size_half_pts=19)
-                + _docx_run(f"（{ws.canonical_statement or ''}；对照 {ev_refs or ws.worksheet_id}）", color="64748B", size_half_pts=18),
-                space_after=80,
-            )
-        )
-
-    # Highlighted snapshot quote card matching Page 3 sample
-    first_span = claims[0].evidence_spans[0] if claims and claims[0].evidence_spans else None
-    if first_span and first_span.evidence_id in ev_by_id:
-        ev = ev_by_id[first_span.evidence_id]
-        body_parts.append(
-            _docx_p(
-                _docx_run(f"SpecAudit 溯源快照 | ID: {ev.evidence_id} | URL: {ev.original_url} | 抓取时间: {ev.captured_at}", color="475569", size_half_pts=16),
-                shading_fill="F3F4F6",
-                space_after=40,
-            )
-        )
-        body_parts.append(
-            _docx_p(
-                _docx_run(first_span.exact_quote, size_half_pts=19, highlight_fill="FEF3C7"),
-                shading_fill="FFFDF7",
-                space_after=120,
-            )
-        )
-
-    # 7. 附录与信源
-    body_parts.append(_h2("7. 附录与信源"))
-    src_rows: List[List[str]] = []
-    for ev in ctx["evidences"]:
-        rid = _register_link(ev.original_url)
-        link_p = (
-            _docx_p(_docx_hyperlink(rid, f"{ev.sku_name} ({ev.source_type})", size_half_pts=18), space_after=0)
-            if rid
-            else f"{ev.sku_name} ({ev.source_type})"
-        )
-        src_rows.append([ev.evidence_id, link_p, ev.published_at or "-", ev.captured_at])
-    if src_rows:
-        body_parts.append(
-            _docx_table(["证据编号", "来源（可点击跳转）", "发布日期", "取证时间"], src_rows, [1300, 3900, 1600, 2400])
-        )
+        recs: List[ActionRecommendation] = ctx["recs"]
+        if recs:
+            body_parts.append(_h2("决策建议"))
+            for rec in recs:
+                body_parts.append(
+                    _docx_p(
+                        _docx_bullet_runs(_scrub(rec.recommendation_text)),
+                        space_after=70,
+                    )
+                )
 
     document_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
