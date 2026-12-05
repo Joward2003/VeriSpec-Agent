@@ -271,7 +271,7 @@ def test_composer_autoresize_html_and_start_async_inplace_progress(tmp_path: Pat
             assert "max-height: 188px;" in html
             assert "autoResizeComposer" in html
             assert "e.isComposing" in html
-            assert "/api/start_async" in html
+            assert "/api/chat_turn_async" in html
 
             started = client.post(
                 "/api/start_async",

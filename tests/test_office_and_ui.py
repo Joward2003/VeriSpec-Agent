@@ -328,7 +328,7 @@ def test_server_desktop_ui_detail_and_office_download_routes(tmp_path: Path) -> 
             assert "查看完整报告" in home.text
             assert "智能手机竞品研究工作台" in home.text
             assert "历史报告" in home.text
-            assert "server-export-xlsx-btn" in home.text
+            assert "审阅队列" not in home.text
             assert "modal-backdrop" in home.text
 
             hero_img_resp = client.get("/assets/hero_research.png")

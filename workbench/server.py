@@ -16,6 +16,11 @@ from urllib.parse import urlparse
 
 from langgraph.types import Command
 
+from core.conversation_router import (
+    RouterDecision,
+    classify_turn_intent,
+    run_advisor_turn,
+)
 from core.db import RunDatabase
 from core.env import LocalIsolatedEnv, create_env_backend
 from core.graph import build_specaudit_graph, create_sqlite_checkpointer
@@ -759,7 +764,7 @@ _WEB_UI_HTML = """<!doctype html>
       <span class="step-sep">→</span>
       <button type="button" class="step-btn" data-stage="exec"><span class="dot">3</span>执行</button>
       <span class="step-sep">→</span>
-      <button type="button" class="step-btn" data-stage="review"><span class="dot">4</span>审阅</button>
+      <button type="button" class="step-btn" data-stage="review"><span class="dot">4</span>成稿</button>
     </nav>
 
     <div class="topbar-right">
@@ -778,10 +783,6 @@ _WEB_UI_HTML = """<!doctype html>
 
         <button type="button" class="nav-btn active" data-side="new">
           <span class="nav-left"><span>✦</span><span class="nav-label">新建调研</span></span>
-        </button>
-        <button type="button" class="nav-btn" data-side="queue">
-          <span class="nav-left"><span>⚑</span><span class="nav-label">审阅队列</span></span>
-          <span class="nav-badge tabular" id="queue-count-badge">0</span>
         </button>
         <button type="button" class="nav-btn" data-side="history">
           <span class="nav-left"><span>☷</span><span class="nav-label">历史报告</span></span>
@@ -868,7 +869,7 @@ _WEB_UI_HTML = """<!doctype html>
         <div id="clarify-drawer" class="clarify-drawer hidden" aria-live="polite"></div>
         <div class="chat-bottom-bar">
           <div class="chat-bottom-inner">
-            <textarea id="chat-follow-input" class="composer-input" rows="1" placeholder="输入新的调研指令开启下一轮研究，或在上方 AI 卡片中选择响应…"></textarea>
+            <textarea id="chat-follow-input" class="composer-input" rows="1" placeholder="继续自由提问探讨、补充方向，或要求修改报告…"></textarea>
             <button type="button" class="wand-btn" style="width:36px;height:36px;flex-basis:36px;border-radius:8px;" id="chat-send-btn" title="发送">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3 21l9-9"/>
@@ -879,50 +880,7 @@ _WEB_UI_HTML = """<!doctype html>
         </div>
       </section>
 
-      <!-- ==================== VIEW 3: REVIEW QUEUE WORKBENCH ==================== -->
-      <section id="tab-queue" class="review-shell hidden">
-        <div class="queue-bar">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <strong style="font-size:13px;color:var(--ink);">审阅队列</strong>
-            <div class="queue-tabs" id="queue-tabs-list">
-              <span class="sub-muted">暂无待审阅任务，请先从「新建调研」发起分析。</span>
-            </div>
-          </div>
-          <button type="button" class="btn" id="refresh-queue-btn" style="padding:4px 10px;font-size:12px;">刷新队列</button>
-        </div>
-
-        <div id="human-gate-bar" class="human-gate-bar hidden">
-          <div>
-            <strong>终审发布确认：</strong>
-            <span id="human-gate-meta">等待确认发布</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <select id="inline-export-mode" style="width:auto;margin:0;padding:4px 8px;border-radius:6px;border:1px solid var(--border-strong);">
-              <option value="internal_review">内部完整版（保留全量来源与口径）</option>
-              <option value="external_demo">对外脱敏版（隐去内部受限约束）</option>
-            </select>
-            <button type="button" class="btn btn-primary" id="inline-approve-all-btn">确认全部批准并正式发布</button>
-          </div>
-        </div>
-
-        <iframe id="workbench-frame" class="workbench-frame"></iframe>
-
-        <footer class="export-footer">
-          <span class="sub-muted" id="queue-footer-status">工作台底稿与正式报告支持离线 .xlsx / .docx 下载与溯源核查</span>
-          <div class="export-actions">
-            <button type="button" class="btn" id="server-export-xlsx-btn">导出底稿 (.xlsx)</button>
-            <div style="position:relative;">
-              <button type="button" class="btn btn-primary" id="server-export-report-toggle">导出报告 ▾</button>
-              <div class="export-menu" id="server-export-menu">
-                <a class="menu-item" id="server-export-docx-link" href="#" download>导出 Word 报告 (.docx)</a>
-                <a class="menu-item" id="open-tab-link" target="_blank">在新标签页打开完整工作台 ↗</a>
-              </div>
-            </div>
-          </div>
-        </footer>
-      </section>
-
-      <!-- ==================== VIEW 4: HISTORY REPORTS MASTER-DETAIL ==================== -->
+      <!-- ==================== VIEW 3: HISTORY REPORTS MASTER-DETAIL ==================== -->
       <section id="tab-history" class="history-shell hidden">
         <aside class="history-list-pane">
           <div class="history-search-hd">
@@ -987,9 +945,9 @@ _WEB_UI_HTML = """<!doctype html>
       const inp = document.getElementById("chat-follow-input");
       if (!inp) return;
       if (activeCompletedRunId) {
-        inp.placeholder = "继续追问、要求修改当前报告章节，或补充对比机型…";
+        inp.placeholder = "对报告有疑问、想闲聊讨论、新增对比机型，或要求修改某章直接发消息…";
       } else {
-        inp.placeholder = "输入新的调研指令开启下一轮研究，或在上方 AI 卡片中选择响应…";
+        inp.placeholder = "可继续提问探讨行情，或说「按以上机型生成研究计划」进入正式调研…";
       }
       document.querySelectorAll("#sidebar-session-list .rail-session-item").forEach((el) => {
         el.classList.toggle("active", el.getAttribute("data-srid") === currentRunId);
@@ -1023,21 +981,17 @@ _WEB_UI_HTML = """<!doctype html>
 
     function switchView(viewName) {
       currentSide = viewName;
-      const titles = { new: "新建调研", chat: "调研对话", queue: "审阅队列", history: "历史报告" };
+      const titles = { new: "新建调研", chat: "调研对话", history: "历史报告" };
       document.getElementById("topbar-phase").textContent = titles[viewName] || "VeriSpec";
       const navTarget = viewName === "chat" ? "new" : viewName;
       document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.getAttribute("data-side") === navTarget));
 
       document.getElementById("stage-hero").classList.toggle("hidden", viewName !== "new");
       document.getElementById("stage-chat").classList.toggle("hidden", viewName !== "chat");
-      document.getElementById("tab-queue").classList.toggle("hidden", viewName !== "queue");
       document.getElementById("tab-history").classList.toggle("hidden", viewName !== "history");
       document.getElementById("rail-back-to-chat").classList.toggle("hidden", !(currentRunId && viewName === "new"));
 
-      if (viewName === "queue") {
-        setStepperStage("review");
-        loadReviewQueue(currentRunId);
-      } else if (viewName === "history") {
+      if (viewName === "history") {
         loadHistoryReports();
       } else if (viewName === "new") {
         setStepperStage("new");
@@ -1086,12 +1040,7 @@ _WEB_UI_HTML = """<!doctype html>
 
     async function refreshSidebarCounts() {
       try {
-        const [runsRes, repRes] = await Promise.all([fetch("/api/runs"), fetch("/api/reports")]);
-        if (runsRes.ok) {
-          const runs = await runsRes.json();
-          const pending = runs.filter((r) => r.status === "interrupted").length;
-          document.getElementById("queue-count-badge").textContent = String(pending);
-        }
+        const repRes = await fetch("/api/reports");
         if (repRes.ok) {
           const reps = await repRes.json();
           document.getElementById("history-count-badge").textContent = String(reps.length || 0);
@@ -1137,38 +1086,132 @@ _WEB_UI_HTML = """<!doctype html>
       startRun();
     }
 
-    async function startRun(overrideText) {
-      const heroInp = document.getElementById("raw-request");
-      const raw = (overrideText != null ? overrideText : heroInp.value).trim();
-      if (!raw) return;
-      if (overrideText == null) {
-        heroInp.value = "";
-        autoResizeComposer(heroInp);
-      }
+    function formatAdvisorMarkdown(rawText) {
+      const lines = String(rawText || "").split(/\\r?\\n/);
+      const out = [];
+      let inList = false;
+      const fmtInline = (s) => escapeHtml(s).replace(/\\*\\*(.+?)\\*\\*/g, "<strong>$1</strong>");
+      lines.forEach((line) => {
+        const t = line.trim();
+        if (!t) {
+          if (inList) { out.push("</ul>"); inList = false; }
+          return;
+        }
+        if (t.startsWith("- ") || t.startsWith("* ")) {
+          if (!inList) {
+            out.push('<ul style="margin:6px 0 8px;padding-left:18px;display:flex;flex-direction:column;gap:5px;">');
+            inList = true;
+          }
+          out.push(`<li style="font-size:14px;line-height:1.75;color:var(--ink-2);">${fmtInline(t.slice(2))}</li>`);
+        } else {
+          if (inList) { out.push("</ul>"); inList = false; }
+          out.push(`<p style="margin:0 0 8px;font-size:14px;line-height:1.8;color:var(--ink-2);">${fmtInline(t)}</p>`);
+        }
+      });
+      if (inList) out.push("</ul>");
+      return out.join("");
+    }
 
-      lastRawPrompt = raw;
-      activeCompletedRunId = null;
-      syncFollowInputPlaceholder();
+    function renderChatReplyBubble(data) {
+      setStatus("自由交流中 · 未启动深度报告", "ok");
+      const badgeTxt = data.can_apply_to_report ? "问答探讨" : "自由探索";
+      const body = createAiBubble("研究顾问", badgeTxt);
+      let extraHtml = "";
+      const sp = data.suggested_plan;
+      if (sp && Array.isArray(sp.candidate_skus) && sp.candidate_skus.length) {
+        const chipsHtml = sp.candidate_skus.map((sku) => `
+          <label style="display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;background:#FFFFFF;border:1px solid #BFDBFE;font-size:12px;cursor:pointer;">
+            <input type="checkbox" name="adv_cand_sku" value="${escapeHtml(sku)}" checked/>
+            <span>${escapeHtml(sku)}</span>
+          </label>
+        `).join("");
+        const scenVal = escapeHtml(sp.scenario || "new_product_pitch");
+        extraHtml = `
+          <div style="margin-top:12px;padding:12px 14px;border-radius:10px;background:var(--surface-soft);border:1px solid var(--border);">
+            <div style="font-size:12px;font-weight:700;color:var(--ink);margin-bottom:8px;">参考对比方向（可勾选后生成研究计划，也可直接继续打字聊）</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">${chipsHtml}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <select id="adv-scen-sel" style="padding:5px 9px;border-radius:7px;border:1px solid var(--border-strong);font-size:12px;background:#FFFFFF;">
+                <option value="new_product_pitch" ${scenVal === "new_product_pitch" ? "selected" : ""}>场景：新品立项</option>
+                <option value="feature_launch" ${scenVal === "feature_launch" ? "selected" : ""}>场景：功能上线</option>
+                <option value="post_launch_review" ${scenVal === "post_launch_review" ? "selected" : ""}>场景：上市复盘</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="adv-propose-plan-btn" style="font-size:12px;padding:6px 12px;">基于以上方向生成研究计划 →</button>
+            </div>
+          </div>
+        `;
+      } else if (data.can_apply_to_report) {
+        extraHtml = `
+          <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+            <button type="button" class="btn" id="adv-apply-report-btn" style="font-size:12px;padding:5px 11px;">将本轮讨论结论补充进报告 →</button>
+          </div>
+        `;
+      }
+      body.innerHTML = `${formatAdvisorMarkdown(data.reply || "")}${extraHtml}`;
+      const proposeBtn = body.querySelector("#adv-propose-plan-btn");
+      if (proposeBtn && sp) {
+        proposeBtn.onclick = () => {
+          proposeBtn.disabled = true;
+          const pickedSkus = Array.from(body.querySelectorAll('input[name="adv_cand_sku"]:checked')).map((el) => el.value);
+          const chosenScen = body.querySelector("#adv-scen-sel").value || sp.scenario || "new_product_pitch";
+          const skuText = pickedSkus.length ? pickedSkus.join("、") : (sp.candidate_skus || []).join("、");
+          const msg = `请基于以下方向制定正式研究计划：对照 ${skuText}`;
+          sendChatTurn(msg, {
+            forceAction: "propose_plan",
+            planSeed: {
+              our_product: sp.our_product || pickedSkus[0] || "",
+              scenario: chosenScen,
+              core_decision: sp.core_decision || msg
+            }
+          });
+        };
+      }
+      const applyBtn = body.querySelector("#adv-apply-report-btn");
+      if (applyBtn) {
+        applyBtn.onclick = () => {
+          applyBtn.disabled = true;
+          const digest = String(data.reply || "").slice(0, 260);
+          sendChatTurn(`请将以下讨论结论补充并优化到当前报告中：${digest}`, { forceAction: "revise_report" });
+        };
+      }
+      scrollChatBottom();
+    }
+
+    async function sendChatTurn(text, opts) {
+      const clean = String(text || "").trim();
+      if (!clean) return;
+      const options = opts || {};
+      lastRawPrompt = clean;
       closeClarifyDrawer();
-      document.getElementById("chat-stream").innerHTML = "";
+      if (!currentRunId) {
+        document.getElementById("chat-stream").innerHTML = "";
+      }
       switchView("chat");
-      setStepperStage("new");
-      appendUserBubble(raw);
-      const loadingBody = createAiBubble("意图识别与场景判定", "分析中");
+      if (!currentRunId) setStepperStage("new");
+      appendUserBubble(clean);
+      const loadingBody = createAiBubble("正在理解您的意图", "思考中");
       lastLoadingRowEl = loadingBody.closest(".msg-row");
-      setStatus("正在识别意图与业务场景…", "active");
+      setStatus("正在理解您的意图并准备回复…", "active");
 
       try {
         const data = await runWithLiveProgress(
-          null,
+          currentRunId,
           loadingBody,
-          "/api/start_async",
-          { raw_request: raw, auto_publish: true, strict_llm: true },
-          "正在解析调研目标、候选机型与适用业务场景…"
+          "/api/chat_turn_async",
+          {
+            run_id: currentRunId,
+            message: clean,
+            force_action: options.forceAction || null,
+            plan_seed: options.planSeed || null,
+            strict_llm: true
+          },
+          "正在结合上下文理解您的需要…"
         );
-        currentRunId = data.run_id || currentRunId;
-        document.getElementById("run-info").textContent = currentRunId;
-        document.getElementById("rail-active-run").textContent = `当前会话：${currentRunId}`;
+        if (data.run_id) {
+          currentRunId = data.run_id;
+          document.getElementById("run-info").textContent = currentRunId;
+          document.getElementById("rail-active-run").textContent = `当前会话：${currentRunId}`;
+        }
         if (lastLoadingRowEl) {
           lastLoadingRowEl.remove();
           lastLoadingRowEl = null;
@@ -1180,8 +1223,23 @@ _WEB_UI_HTML = """<!doctype html>
           lastLoadingRowEl.remove();
           lastLoadingRowEl = null;
         }
-        renderErrorBubble("意图识别或启动失败", err && err.message ? err.message : String(err));
+        renderErrorBubble("对话处理失败", err && err.message ? err.message : String(err));
       }
+    }
+
+    async function startRun(overrideText) {
+      const heroInp = document.getElementById("raw-request");
+      const raw = (overrideText != null ? overrideText : heroInp.value).trim();
+      if (!raw) return;
+      if (overrideText == null) {
+        heroInp.value = "";
+        autoResizeComposer(heroInp);
+      }
+      currentRunId = null;
+      activeCompletedRunId = null;
+      syncFollowInputPlaceholder();
+      document.getElementById("chat-stream").innerHTML = "";
+      await sendChatTurn(raw, {});
     }
 
     function renderErrorBubble(title, message) {
@@ -1446,6 +1504,12 @@ _WEB_UI_HTML = """<!doctype html>
     async function handleStepResponse(data) {
       pendingInterrupt = data.interrupt || null;
 
+      if (data.status === "chat_reply") {
+        closeClarifyDrawer();
+        renderChatReplyBubble(data);
+        return;
+      }
+
       if (data.status === "completed") {
         closeClarifyDrawer();
         if (data.report_status === "plan_rejected") {
@@ -1476,7 +1540,41 @@ _WEB_UI_HTML = """<!doctype html>
       }
 
       const intr = data.interrupt || {};
-      if (intr.type === "intent_clarification") {
+      if (intr.type === "incremental_plan_approval") {
+        setStepperStage("plan");
+        setStatus("需确认增补对照机型 · 等待批准", "warn");
+        const newSkus = Array.isArray(intr.new_skus) ? intr.new_skus : [];
+        const allSkus = Array.isArray(intr.merged_skus) ? intr.merged_skus : [];
+        const body = createAiBubble("确认增补对比机型研究计划", "等待批准");
+        body.innerHTML = `
+          <div style="font-size:13px;color:var(--ink-2);line-height:1.7;margin-bottom:10px;">
+            ${escapeHtml(intr.reason || "检测到您希望新增对照机型，请确认是否启动补充检索与报告更新：")}
+          </div>
+          <div style="padding:10px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:12px;margin-bottom:10px;">
+            <div><strong>拟新增机型：</strong>${escapeHtml(newSkus.join("、") || "待补充")}</div>
+            <div style="margin-top:4px;color:var(--muted);"><strong>合并后对比列表：</strong>${escapeHtml(allSkus.join("、") || "—")}</div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:10px;">
+            <button type="button" class="btn" id="inc-cancel-btn">仅保留当前报告</button>
+            <button type="button" class="btn btn-primary" id="inc-approve-btn">批准增补并更新报告 →</button>
+          </div>
+        `;
+        scrollChatBottom();
+        const lockInc = () => {
+          body.querySelector("#inc-cancel-btn").disabled = true;
+          body.querySelector("#inc-approve-btn").disabled = true;
+        };
+        body.querySelector("#inc-cancel-btn").onclick = () => {
+          lockInc();
+          setStatus("已取消增补 · 保留当前报告", "ok");
+          const note = createAiBubble("已取消增补调研", "未改动");
+          note.innerHTML = `<div class="sub-muted">已为您保留当前版本报告，未发起额外网页检索。</div>`;
+        };
+        body.querySelector("#inc-approve-btn").onclick = () => {
+          lockInc();
+          sendFollowUp(intr.message || `补充对比 ${newSkus.join("、")}`);
+        };
+      } else if (intr.type === "intent_clarification") {
         setStepperStage("new");
         setStatus("请从下方弹窗补充偏好", "warn");
         openClarifyDrawer(intr.questions || [], intr.message || "");
@@ -1807,7 +1905,7 @@ _WEB_UI_HTML = """<!doctype html>
             <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载 Excel 底稿 (.xlsx)</a>
             <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载 Word 报告 (.docx)</a>
           </div>
-          <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">查看完整报告 →</button>
+          <a class="btn btn-primary" href="/runs/${encodeURIComponent(currentRunId)}/workbench" target="_blank" rel="noopener noreferrer">查看完整报告 ↗</a>
         </div>
       ` : `
         ${writtenArticleHtml || (
@@ -1818,96 +1916,11 @@ _WEB_UI_HTML = """<!doctype html>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx" download>下载 Excel 底稿 (.xlsx)</a>
             <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/export/report.docx" download>下载 Word 报告 (.docx)</a>
-            <a class="btn" href="/runs/${encodeURIComponent(currentRunId)}/workbench" target="_blank" rel="noopener noreferrer">阅读完整图文报告 ↗</a>
           </div>
-          <button type="button" class="btn btn-primary" id="chat-goto-queue-btn">前往审阅队列 →</button>
+          <a class="btn btn-primary" href="/runs/${encodeURIComponent(currentRunId)}/workbench" target="_blank" rel="noopener noreferrer">查看完整报告 ↗</a>
         </div>
       `;
-      body.querySelector("#chat-goto-queue-btn").onclick = () => switchView("queue");
       scrollChatBottom();
-    }
-
-    // ==================== VIEW 3: REVIEW QUEUE WORKBENCH ====================
-    async function loadReviewQueue(preferredRunId) {
-      const container = document.getElementById("queue-tabs-list");
-      try {
-        const res = await fetch("/api/runs");
-        const runs = await res.json();
-        const targetId = preferredRunId || (runs[0] && runs[0].run_id) || null;
-        if (!runs.length) {
-          container.innerHTML = `<span class="sub-muted">当前暂无运行中或待审阅会话，请先从「新建调研」发起分析。</span>`;
-          document.getElementById("human-gate-bar").classList.add("hidden");
-          return;
-        }
-        container.innerHTML = runs.map((r) => `
-          <button type="button" class="queue-tab ${r.run_id === targetId ? "active" : ""}" data-qid="${escapeHtml(r.run_id)}">
-            ${escapeHtml(r.our_product || r.run_id)} · ${r.status === "interrupted" ? "待审阅" : "已完成"}
-          </button>
-        `).join("");
-        container.querySelectorAll(".queue-tab").forEach((btn) => {
-          btn.onclick = () => selectQueueRun(btn.getAttribute("data-qid"));
-        });
-        if (targetId) {
-          await selectQueueRun(targetId);
-        }
-      } catch (_err) {
-        container.innerHTML = `<span class="sub-muted">读取审阅队列失败。</span>`;
-      }
-    }
-
-    async function selectQueueRun(runId) {
-      currentRunId = runId;
-      document.getElementById("run-info").textContent = runId;
-      document.getElementById("rail-active-run").textContent = `run: ${runId}`;
-      document.querySelectorAll("#queue-tabs-list .queue-tab").forEach((b) => {
-        b.classList.toggle("active", b.getAttribute("data-qid") === runId);
-      });
-      const wbUrl = `/runs/${encodeURIComponent(runId)}/workbench`;
-      document.getElementById("workbench-frame").src = wbUrl;
-      document.getElementById("open-tab-link").href = wbUrl;
-      document.getElementById("server-export-docx-link").href = `/runs/${encodeURIComponent(runId)}/export/report.docx`;
-
-      const gate = document.getElementById("human-gate-bar");
-      try {
-        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/detail`);
-        if (!res.ok) {
-          gate.classList.add("hidden");
-          return;
-        }
-        const detail = await res.json();
-        const fmt = detail.formatted || {};
-        const intr = fmt.interrupt || {};
-        if (fmt.status === "interrupted" && intr.type === "human_review") {
-          const claims = intr.claim_ids || [];
-          gate.classList.remove("hidden");
-          document.getElementById("human-gate-meta").textContent =
-            `研究计划第 ${intr.plan_version} 版 · 报告第 ${intr.report_version} 版 · 待核对 ${claims.length} 条结论`;
-          document.getElementById("inline-approve-all-btn").onclick = async () => {
-            const decisions = {};
-            claims.forEach((cid) => { decisions[cid] = { status: "approved", comment: "Web UI approved" }; });
-            await fetch("/api/resume", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                run_id: runId,
-                resume: {
-                  report_content_sha256: intr.report_content_sha256,
-                  reviewer_name: "web_reviewer",
-                  export_mode: document.getElementById("inline-export-mode").value,
-                  decisions
-                }
-              })
-            });
-            setStatus("已终审并发布", "ok");
-            await refreshSidebarCounts();
-            await loadReviewQueue(runId);
-          };
-        } else {
-          gate.classList.add("hidden");
-        }
-      } catch (_err) {
-        gate.classList.add("hidden");
-      }
     }
 
     // ==================== VIEW 4: HISTORY REPORTS MASTER-DETAIL ====================
@@ -2007,6 +2020,8 @@ _WEB_UI_HTML = """<!doctype html>
             const b = createAiBubble(msg.title || "AI 阶段响应", msg.badge || "");
             if (msg.kind === "error") {
               b.innerHTML = `<div class="error-box">${escapeHtml(msg.text || "")}</div>`;
+            } else if (msg.kind === "advisor") {
+              b.innerHTML = formatAdvisorMarkdown(msg.text || "");
             } else if (msg.kind === "plan" && msg.payload && msg.payload.plan) {
               const p = msg.payload.plan;
               const rows = (p.candidate_skus || []).map((s) =>
@@ -2078,7 +2093,6 @@ _WEB_UI_HTML = """<!doctype html>
       });
     });
     document.getElementById("rail-back-to-chat").addEventListener("click", () => switchView("chat"));
-    document.getElementById("refresh-queue-btn").addEventListener("click", () => loadReviewQueue(currentRunId));
     document.getElementById("refresh-history-btn").addEventListener("click", loadHistoryReports);
     document.getElementById("history-filter-input").addEventListener("input", renderHistoryList);
 
@@ -2097,11 +2111,7 @@ _WEB_UI_HTML = """<!doctype html>
       if (!val) return;
       followInpEl.value = "";
       autoResizeComposer(followInpEl);
-      if (activeCompletedRunId) {
-        sendFollowUp(val);
-      } else {
-        startRun(val);
-      }
+      sendChatTurn(val, {});
     });
     followInpEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -2110,16 +2120,6 @@ _WEB_UI_HTML = """<!doctype html>
       }
     });
 
-    const exportMenu = document.getElementById("server-export-menu");
-    document.getElementById("server-export-report-toggle").addEventListener("click", (e) => {
-      e.stopPropagation();
-      exportMenu.classList.toggle("open");
-    });
-    document.addEventListener("click", () => exportMenu.classList.remove("open"));
-    document.getElementById("server-export-xlsx-btn").addEventListener("click", () => {
-      if (!currentRunId) return;
-      window.location.href = `/runs/${encodeURIComponent(currentRunId)}/export/worksheets.xlsx`;
-    });
     document.addEventListener("keydown", (e) => {
       if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
       if (e.key === "[") document.body.classList.toggle("rail-collapsed");
@@ -2408,6 +2408,7 @@ class WorkflowSessionManager:
         auto_publish: bool = False,
         strict_llm: bool = False,
         run_id: Optional[str] = None,
+        chat_display_text: Optional[str] = None,
     ) -> Dict[str, Any]:
         run_id = run_id or f"ui_{uuid.uuid4().hex[:8]}"
         env = create_env_backend(run_id, runs_root=self.runs_root, env_backend=self.env_backend)
@@ -2435,7 +2436,8 @@ class WorkflowSessionManager:
         if brief_overrides:
             initial_state["brief"] = dict(brief_overrides)
 
-        self._append_chat_event(env, role="user", kind="prompt", title="用户提问", text=raw_request)
+        display_txt = raw_request if chat_display_text is None else chat_display_text
+        self._append_chat_event(env, role="user", kind="prompt", title="用户提问", text=display_txt)
         try:
             out = graph.invoke(initial_state, config=config)
         except Exception as exc:
@@ -2495,6 +2497,283 @@ class WorkflowSessionManager:
         self._sync_memory_preferences(out)
         self._record_state_to_chat(env, run_id, out)
         return self._format_response(run_id, out)
+
+    def handle_chat_turn(
+        self,
+        message: str,
+        *,
+        run_id: Optional[str] = None,
+        force_action: Optional[str] = None,
+        plan_seed: Optional[Dict[str, Any]] = None,
+        strict_llm: bool = False,
+        progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Dict[str, Any]:
+        """Route user message between free exploration/Q&A, gated plan proposal, and direct report edit."""
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            raise ValueError("输入内容不能为空。")
+
+        is_existing = bool(
+            run_id
+            and (
+                (run_id in self._sessions)
+                or (self._find_run_dir(run_id) is not None)
+            )
+        )
+        if is_existing and run_id is not None:
+            sess = self._get_or_rehydrate_session(run_id)
+            env = sess["env"]
+            state = dict(sess["last_state"])
+            db = RunDatabase(env)
+            chat_history = self.get_chat_history(run_id).get("messages", [])
+        else:
+            run_id = run_id or f"ui_{uuid.uuid4().hex[:8]}"
+            env = create_env_backend(run_id, runs_root=self.runs_root, env_backend=self.env_backend)
+            db = RunDatabase(env)
+            state = {
+                "run_id": run_id,
+                "runs_root": self.runs_root,
+                "env_backend": self.env_backend,
+            }
+            saver, conn = create_sqlite_checkpointer(env)
+            graph = build_specaudit_graph(
+                checkpointer=saver,
+                store=self.memory_store.store,
+                fetcher=self.fetcher,
+                llm_client=self.llm_client,
+                searcher=self.searcher,
+                progress_callback=self._on_graph_progress,
+            )
+            with self._lock:
+                self._sessions[run_id] = {
+                    "graph": graph,
+                    "config": {"configurable": {"thread_id": run_id}},
+                    "env": env,
+                    "conn": conn,
+                    "last_state": state,
+                }
+            chat_history = []
+
+        has_existing_report = bool(
+            state.get("written_report")
+            or (
+                isinstance(state.get("report_sections"), dict)
+                and state["report_sections"].get("written_report")
+            )
+            or state.get("published_report_path")
+            or state.get("draft_report_path")
+        )
+        plan_raw = state.get("plan")
+        plan_dict: Dict[str, Any] = plan_raw if isinstance(plan_raw, dict) else {}
+        existing_skus = [
+            str(s.get("sku_name") or "").strip()
+            for s in (plan_dict.get("candidate_skus") or [])
+            if isinstance(s, dict) and str(s.get("sku_name") or "").strip()
+        ]
+
+        if force_action == "chat_or_explore":
+            decision = RouterDecision(action="chat_or_explore", reason="用户选择自由交流")
+        elif force_action == "propose_plan":
+            decision = RouterDecision(action="propose_plan", reason="用户确认基于当前方向制定研究计划")
+        elif force_action == "revise_report":
+            decision = RouterDecision(action="revise_report", reason="用户确认将讨论结论更新进报告")
+        else:
+            if progress_cb is not None:
+                progress_cb({"phase_text": "正在判断问题意图与交互方式…"})
+            decision = classify_turn_intent(
+                clean_msg,
+                has_existing_report=has_existing_report,
+                existing_skus=existing_skus,
+                chat_history=chat_history,
+                llm_client=self.llm_client,
+            )
+
+        if decision.action == "chat_or_explore":
+            self._append_chat_event(env, role="user", kind="prompt", title="用户提问", text=clean_msg)
+            memory_hint = self.memory_store.format_prompt_hint()
+            if progress_cb is not None:
+                progress_cb(
+                    {
+                        "phase_text": (
+                            "正在检索参考信息并组织研究顾问回复…"
+                            if decision.needs_quick_search
+                            else "AI 正在思考并组织回复…"
+                        )
+                    }
+                )
+
+            def _on_adv_delta(delta: Dict[str, Any]) -> None:
+                if progress_cb is None:
+                    return
+                r_live = str(delta.get("reasoning_content") or "").strip()
+                c_live = str(delta.get("content") or "").strip()
+                if not (r_live or c_live):
+                    return
+                progress_cb(
+                    {
+                        "phase_text": "研究顾问正在回复中…",
+                        "trace_item": {
+                            "step_id": "advisor_live_cot",
+                            "round": 0,
+                            "step_type": "reasoning",
+                            "title": "研究顾问 · 实时思考",
+                            "reasoning_content": r_live or "正在梳理回复内容…",
+                            "tool_name": "",
+                            "tool_args": {},
+                            "code": "",
+                            "command": "",
+                            "stdout": c_live[:300] if c_live else "",
+                            "stderr": "",
+                            "exit_code": 0,
+                            "duration_ms": 0,
+                            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        },
+                    }
+                )
+
+            with llm_stream_context(_on_adv_delta if progress_cb is not None else None):
+                adv = run_advisor_turn(
+                    clean_msg,
+                    decision=decision,
+                    has_existing_report=has_existing_report,
+                    state=state,
+                    db=db,
+                    chat_history=chat_history,
+                    memory_hint=memory_hint,
+                    llm_client=self.llm_client,
+                    searcher=self.searcher,
+                )
+
+            self._append_chat_event(
+                env,
+                role="assistant",
+                kind="advisor",
+                title="研究顾问",
+                badge="问答探讨" if has_existing_report else "自由探索",
+                text=adv.reply,
+                payload={
+                    "suggested_plan": adv.suggested_plan,
+                    "can_apply_to_report": has_existing_report,
+                },
+            )
+            return {
+                "run_id": run_id,
+                "status": "chat_reply",
+                "reply": adv.reply,
+                "suggested_plan": adv.suggested_plan,
+                "can_apply_to_report": has_existing_report,
+                "search_hits": adv.search_hits,
+                "routing_reason": decision.reason,
+            }
+
+        if decision.action == "propose_plan" and not has_existing_report:
+            prior_prompts = [
+                str(m.get("text") or "").strip()
+                for m in chat_history
+                if m.get("role") == "user" and str(m.get("text") or "").strip()
+            ]
+            combined_req = "；".join(prior_prompts + [clean_msg]) if prior_prompts else clean_msg
+            with self._lock:
+                old_sess = self._sessions.pop(run_id, None)
+            if old_sess is not None:
+                try:
+                    old_sess["conn"].close()
+                except Exception:
+                    pass
+            return self.start_run(
+                combined_req,
+                brief_overrides=plan_seed,
+                auto_publish=True,
+                strict_llm=strict_llm,
+                run_id=run_id,
+                chat_display_text=clean_msg,
+            )
+
+        if decision.action == "propose_plan" and has_existing_report:
+            existing_lower = {s.lower() for s in existing_skus}
+            new_models = [m for m in _extract_models(clean_msg) if m.lower() not in existing_lower]
+            merged_skus = list(existing_skus) + new_models
+            self._append_chat_event(env, role="user", kind="followup", title="追问与补充请求", text=clean_msg)
+            self._append_chat_event(
+                env,
+                role="assistant",
+                kind="incremental_plan",
+                title="确认增补对比机型研究计划",
+                badge="等待批准",
+                text=decision.reason or f"拟增补对比机型：{', '.join(new_models)}",
+                payload={"existing_skus": existing_skus, "new_skus": new_models, "merged_skus": merged_skus},
+            )
+            return {
+                "run_id": run_id,
+                "status": "interrupted",
+                "interrupt": {
+                    "type": "incremental_plan_approval",
+                    "message": clean_msg,
+                    "existing_skus": existing_skus,
+                    "new_skus": new_models,
+                    "merged_skus": merged_skus,
+                    "reason": decision.reason,
+                },
+            }
+
+        # decision.action == "revise_report" (and has_existing_report is True)
+        return self.follow_up_run(
+            run_id,
+            clean_msg,
+            strict_llm=strict_llm,
+            progress_cb=progress_cb,
+        )
+
+    def start_async_chat_turn(
+        self,
+        message: str,
+        *,
+        run_id: Optional[str] = None,
+        force_action: Optional[str] = None,
+        plan_seed: Optional[Dict[str, Any]] = None,
+        strict_llm: bool = False,
+    ) -> Dict[str, Any]:
+        """Execute handle_chat_turn asynchronously and emit live CoT / status updates."""
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            raise ValueError("输入内容不能为空。")
+        target_id = run_id or f"ui_{uuid.uuid4().hex[:8]}"
+        with self._lock:
+            self._jobs[target_id] = {
+                "run_id": target_id,
+                "status": "running",
+                "seq": 1,
+                "phase_text": "正在理解您的提问并判断处理方式…",
+                "live_trace": [],
+                "result": None,
+                "error": None,
+            }
+
+        def _worker() -> None:
+            try:
+                res = self.handle_chat_turn(
+                    clean_msg,
+                    run_id=target_id,
+                    force_action=force_action,
+                    plan_seed=plan_seed,
+                    strict_llm=strict_llm,
+                    progress_cb=lambda ev: self._on_graph_progress(target_id, ev),
+                )
+                with self._lock:
+                    job = self._jobs[target_id]
+                    job["seq"] = int(job.get("seq") or 0) + 1
+                    job["status"] = "done"
+                    job["phase_text"] = "已完成响应"
+                    job["result"] = res
+            except Exception as exc:
+                with self._lock:
+                    job = self._jobs[target_id]
+                    job["seq"] = int(job.get("seq") or 0) + 1
+                    job["status"] = "error"
+                    job["error"] = f"{exc}"
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"run_id": target_id, "status": "running"}
 
     def start_async_run(
         self,
@@ -3856,6 +4135,48 @@ class WorkbenchServer:
                             strict_llm=bool(data.get("strict_llm", False)),
                         )
                         self._send_json(HTTPStatus.OK, res)
+                    except Exception as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": str(exc), "error_type": type(exc).__name__},
+                        )
+                    return
+                if parsed.path == "/api/chat_turn":
+                    msg = str(data.get("message") or "")
+                    try:
+                        res = manager.handle_chat_turn(
+                            msg,
+                            run_id=data.get("run_id"),
+                            force_action=data.get("force_action"),
+                            plan_seed=data.get("plan_seed"),
+                            strict_llm=bool(data.get("strict_llm", False)),
+                        )
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    except Exception as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": str(exc), "error_type": type(exc).__name__},
+                        )
+                    return
+                if parsed.path == "/api/chat_turn_async":
+                    msg = str(data.get("message") or "")
+                    try:
+                        res = manager.start_async_chat_turn(
+                            msg,
+                            run_id=data.get("run_id"),
+                            force_action=data.get("force_action"),
+                            plan_seed=data.get("plan_seed"),
+                            strict_llm=bool(data.get("strict_llm", False)),
+                        )
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     except Exception as exc:
                         self._send_json(
                             HTTPStatus.INTERNAL_SERVER_ERROR,
