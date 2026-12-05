@@ -54,8 +54,19 @@ def _make_mock_http_client(srv: WorkbenchServer) -> httpx.Client:
 
 def test_langgraph_sqlite_store_persists_across_reopen(tmp_path: Path) -> None:
     """LangGraph SqliteStore persists preferences across instance close and reopen."""
+    import sqlite3
+
     db_path = tmp_path / "long_term_memory.sqlite"
-    store1 = LangGraphMemoryStore(db_path)
+    orig_connect = sqlite3.connect
+    connect_kwargs: List[Dict[str, Any]] = []
+
+    def _spy_connect(path: Any, **kwargs: Any) -> Any:
+        connect_kwargs.append(dict(kwargs))
+        return orig_connect(path, **kwargs)
+
+    with patch("core.memory.sqlite3.connect", side_effect=_spy_connect):
+        store1 = LangGraphMemoryStore(db_path)
+    assert connect_kwargs and connect_kwargs[0].get("isolation_level") is None
     try:
         updated = store1.record_session_preferences(
             our_product="Xiaomi 15 Pro",
