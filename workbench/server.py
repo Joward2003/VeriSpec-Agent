@@ -500,6 +500,33 @@ _WEB_UI_HTML = """<!doctype html>
       background: var(--amber-bg); border: 1px solid var(--amber-bd);
       color: #78350F; font-size: 12px; line-height: 1.6;
     }
+    @keyframes verispecShimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    @keyframes verispecPulse {
+      0%, 100% { transform: scale(1); opacity: 0.95; }
+      50% { transform: scale(1.25); opacity: 0.45; }
+    }
+    .thinking-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 9px; cursor: pointer; user-select: none;
+      background: #F8FAFF; border: 1px solid #BFDBFE; margin-bottom: 8px;
+    }
+    .thinking-bar:hover { border-color: var(--cobalt); }
+    .thinking-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 auto; }
+    .thinking-dot {
+      width: 8px; height: 8px; border-radius: 999px; background: var(--cobalt); flex-shrink: 0;
+      animation: verispecPulse 1.4s ease-in-out infinite;
+    }
+    .thinking-text {
+      font-size: 13px; font-weight: 600;
+      background: linear-gradient(90deg, #1E3A8A 0%, #3B82F6 48%, #1E3A8A 100%);
+      background-size: 200% 100%;
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+      animation: verispecShimmer 2.4s linear infinite;
+    }
+    .thinking-hint { font-size: 11px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
 
     /* Plan checklist inside AI bubble */
     .codex-q-title { font-weight: 700; font-size: 13px; color: var(--ink); margin-bottom: 8px; }
@@ -1147,21 +1174,20 @@ _WEB_UI_HTML = """<!doctype html>
       scrollChatBottom();
     }
 
-    function renderAgentTraceCollapsible(trace) {
+    function renderTraceRowsHtml(trace) {
       const items = Array.isArray(trace) ? trace : [];
-      if (!items.length) return "";
       const stepLabels = {
-        reasoning: "思维链",
-        python: "Python 代码",
-        shell: "CLI 终端",
-        web_search: "联网搜索",
-        fetch_url: "网页抓取",
-        save_specs: "参数入库",
-        finish_research: "完备性门禁",
+        reasoning: "思考过程",
+        python: "数据处理代码",
+        shell: "文件核查指令",
+        web_search: "全网检索",
+        fetch_url: "网页正文抓取",
+        save_specs: "参数核实入库",
+        finish_research: "研究盘点",
         manual_supplement: "人工补足",
         manual_choice: "人工决策"
       };
-      const rowsHtml = items.map((it) => {
+      return items.map((it) => {
         const stType = it.step_type || it.tool_name || "tool";
         const badgeCls = ["python", "shell", "reasoning"].includes(stType) ? stType : "";
         const label = stepLabels[stType] || stType;
@@ -1173,7 +1199,7 @@ _WEB_UI_HTML = """<!doctype html>
               <span>${escapeHtml(it.title || label)}</span>
               <span style="display:inline-flex;align-items:center;gap:6px;">
                 <span class="trace-badge ${badgeCls}">${escapeHtml(label)}</span>
-                ${it.round ? `<span class="sub-muted">第 ${escapeHtml(it.round)} 轮</span>` : ""}
+                ${it.round && Number(it.round) < 90 ? `<span class="sub-muted">第 ${escapeHtml(it.round)} 轮</span>` : ""}
                 ${it.duration_ms ? `<span class="sub-muted tabular">${escapeHtml(it.duration_ms)}ms</span>` : ""}
               </span>
             </div>
@@ -1183,13 +1209,18 @@ _WEB_UI_HTML = """<!doctype html>
           </div>
         `;
       }).join("");
+    }
+
+    function renderAgentTraceCollapsible(trace) {
+      const items = Array.isArray(trace) ? trace : [];
+      if (!items.length) return "";
       return `
         <details class="trace-panel">
           <summary>
-            <span>查看 AI 思维链、调用代码与 CLI 终端输出（共 ${items.length} 步）</span>
+            <span>查看 AI 思考过程、网页检索与核算脚本明细（共 ${items.length} 步）</span>
             <span class="sub-muted">点击展开 ▾</span>
           </summary>
-          <div class="trace-body">${rowsHtml}</div>
+          <div class="trace-body">${renderTraceRowsHtml(items)}</div>
         </details>
       `;
     }
@@ -1296,28 +1327,92 @@ _WEB_UI_HTML = """<!doctype html>
       }
     }
 
+    async function runWithLiveProgress(runId, workingBody, startEndpoint, startPayload, initialPhase) {
+      workingBody.innerHTML = `
+        <div class="thinking-bar" id="live-thinking-bar">
+          <div class="thinking-left">
+            <span class="thinking-dot"></span>
+            <span class="thinking-text" id="live-thinking-text">${escapeHtml(initialPhase || "VeriSpec 正在思考并开展权威检索与数据分析…")}</span>
+          </div>
+          <span class="thinking-hint">点击查看实时思考与检索明细 ▾</span>
+        </div>
+        <details class="trace-panel live-trace-panel" id="live-trace-details">
+          <summary>
+            <span id="live-trace-summary">实时执行轨迹（等待首批线索返回…）</span>
+            <span class="sub-muted">展开/收起</span>
+          </summary>
+          <div class="trace-body" id="live-trace-body"></div>
+        </details>
+      `;
+      const bar = workingBody.querySelector("#live-thinking-bar");
+      const details = workingBody.querySelector("#live-trace-details");
+      const textEl = workingBody.querySelector("#live-thinking-text");
+      const sumEl = workingBody.querySelector("#live-trace-summary");
+      const bodyEl = workingBody.querySelector("#live-trace-body");
+      if (bar && details) {
+        bar.onclick = () => { details.open = !details.open; };
+      }
+
+      const startRes = await fetch(startEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(startPayload)
+      });
+      const startData = await startRes.json();
+      if (!startRes.ok || startData.error) {
+        throw new Error(startData.error || `HTTP ${startRes.status}`);
+      }
+
+      let renderedCount = 0;
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        const progRes = await fetch(`/api/runs/${encodeURIComponent(runId)}/progress`);
+        if (!progRes.ok) {
+          throw new Error(`进度查询失败 (HTTP ${progRes.status})`);
+        }
+        const prog = await progRes.json();
+        if (prog.phase_text && textEl) {
+          textEl.textContent = prog.phase_text;
+          setStatus(prog.phase_text, "active");
+        }
+        const trace = Array.isArray(prog.live_trace) ? prog.live_trace : [];
+        if (trace.length > renderedCount && bodyEl && sumEl) {
+          renderedCount = trace.length;
+          sumEl.textContent = `实时思考、检索与核算轨迹（已记录 ${renderedCount} 步）`;
+          bodyEl.innerHTML = renderTraceRowsHtml(trace);
+          scrollChatBottom();
+        }
+        if (prog.status === "done") {
+          return prog.result;
+        }
+        if (prog.status === "error") {
+          throw new Error(prog.error || "执行失败");
+        }
+      }
+    }
+
     async function resumeRun(payload, userSummaryText) {
       if (userSummaryText) {
         appendUserBubble(userSummaryText);
       }
       setStepperStage("exec");
-      setStatus("正在执行检索、核算与报告生成…", "active");
-      const workingBody = createAiBubble("正在执行竞品采集与核算", "执行中");
-      workingBody.innerHTML = `<div class="sub-muted">VeriSpec 正在检索权威信源、执行 Python 口径核算并校验 L1/L2 逐字引文…</div>`;
-
-      const res = await fetch("/api/resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ run_id: currentRunId, resume: payload })
-      });
-      const data = await res.json();
-      workingBody.closest(".msg-row").remove();
-      if (!res.ok || data.error) {
-        renderErrorBubble("调研或撰稿阶段出错", data.error || `HTTP ${res.status}`);
-        return;
+      setStatus("VeriSpec 正在检索资料并撰写分析报告…", "active");
+      const workingBody = createAiBubble("正在执行竞品调研与分析", "执行中");
+      try {
+        const data = await runWithLiveProgress(
+          currentRunId,
+          workingBody,
+          "/api/resume_async",
+          { run_id: currentRunId, resume: payload },
+          "正在检索官网规格、实测数据与真实用户评价…"
+        );
+        workingBody.closest(".msg-row").remove();
+        await refreshSidebarCounts();
+        await handleStepResponse(data);
+      } catch (err) {
+        workingBody.closest(".msg-row").remove();
+        renderErrorBubble("调研或撰稿阶段出错", err && err.message ? err.message : String(err));
       }
-      await refreshSidebarCounts();
-      await handleStepResponse(data);
     }
 
     async function handleStepResponse(data) {
@@ -1920,30 +2015,26 @@ _WEB_UI_HTML = """<!doctype html>
       setStepperStage("exec");
       setStatus("正在根据追问更新报告…", "active");
       const workingBody = createAiBubble("正在结合上下文调整分析报告", "更新中");
-      workingBody.innerHTML = `<div class="sub-muted">VeriSpec 正在读取本轮会话历史与已入库数据，定向修订报告章节并重新生成导出文件…</div>`;
 
       try {
-        const res = await fetch("/api/followup", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ run_id: targetRunId, message: message, strict_llm: false })
-        });
-        const data = await res.json();
+        const data = await runWithLiveProgress(
+          targetRunId,
+          workingBody,
+          "/api/followup_async",
+          { run_id: targetRunId, message: message, strict_llm: false },
+          "正在结合历史对话与已收集数据修订分析报告…"
+        );
         workingBody.closest(".msg-row").remove();
-        if (!res.ok || data.error) {
-          renderErrorBubble("追问或报告修订失败", data.error || `HTTP ${res.status}`);
-          return;
-        }
         currentRunId = data.run_id || targetRunId;
         activeCompletedRunId = currentRunId;
         syncFollowInputPlaceholder();
         setStepperStage("review");
-        setStatus(`报告已更新至 v${data.report_version || 2}`, "ok");
+        setStatus(`报告已更新至第 ${data.report_version || 2} 版`, "ok");
         await refreshSidebarCounts();
         await renderDeliverableBubble(data, false);
       } catch (err) {
         workingBody.closest(".msg-row").remove();
-        renderErrorBubble("追问或报告修订失败", String(err));
+        renderErrorBubble("追问或报告修订失败", err && err.message ? err.message : String(err));
       }
     }
 
@@ -2111,6 +2202,28 @@ class WorkflowSessionManager:
                 payload={"report_status": out.get("report_status")},
             )
 
+    def _on_graph_progress(self, run_id: str, event: Dict[str, Any]) -> None:
+        if not run_id or not isinstance(event, dict):
+            return
+        with self._lock:
+            job = self._jobs.setdefault(
+                run_id,
+                {
+                    "run_id": run_id,
+                    "status": "running",
+                    "phase_text": "",
+                    "live_trace": [],
+                    "result": None,
+                    "error": None,
+                },
+            )
+            phase = str(event.get("phase_text") or "").strip()
+            if phase:
+                job["phase_text"] = phase
+            trace_item = event.get("trace_item")
+            if isinstance(trace_item, dict):
+                job["live_trace"].append(trace_item)
+
     def _sync_memory_preferences(self, out: Dict[str, Any]) -> None:
         """Persist confirmed product, market, scenario, and focus dimensions into LangGraph SqliteStore."""
         brief_raw = out.get("brief")
@@ -2161,6 +2274,7 @@ class WorkflowSessionManager:
             fetcher=self.fetcher,
             llm_client=self.llm_client,
             searcher=self.searcher,
+            progress_callback=self._on_graph_progress,
         )
         config = {"configurable": {"thread_id": run_id}}
 
@@ -2260,6 +2374,7 @@ class WorkflowSessionManager:
             fetcher=self.fetcher,
             llm_client=self.llm_client,
             searcher=self.searcher,
+            progress_callback=self._on_graph_progress,
         )
         config = {"configurable": {"thread_id": run_id}}
         memory_hint = self.memory_store.format_prompt_hint()
@@ -2336,6 +2451,105 @@ class WorkflowSessionManager:
         self._sync_memory_preferences(out)
         self._record_state_to_chat(env, run_id, out)
         return self._format_response(run_id, out)
+
+    def start_async_resume(self, run_id: str, resume_payload: Any) -> Dict[str, Any]:
+        """Launch resume_run in a background thread and track live progress."""
+        self._get_or_rehydrate_session(run_id)
+        with self._lock:
+            self._jobs[run_id] = {
+                "run_id": run_id,
+                "status": "running",
+                "phase_text": "正在启动竞品检索与分析任务…",
+                "live_trace": [],
+                "result": None,
+                "error": None,
+            }
+
+        def _worker() -> None:
+            try:
+                res = self.resume_run(run_id, resume_payload)
+                with self._lock:
+                    job = self._jobs[run_id]
+                    job["status"] = "done"
+                    job["phase_text"] = "已完成分析与报告生成"
+                    job["result"] = res
+            except Exception as exc:
+                with self._lock:
+                    job = self._jobs[run_id]
+                    job["status"] = "error"
+                    job["error"] = f"{exc}"
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"run_id": run_id, "status": "running"}
+
+    def start_async_followup(
+        self,
+        run_id: str,
+        message: str,
+        *,
+        strict_llm: bool = False,
+    ) -> Dict[str, Any]:
+        """Launch follow_up_run in a background thread and track live progress."""
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            raise ValueError("追问或修改指令不能为空。")
+        self._get_or_rehydrate_session(run_id)
+        with self._lock:
+            self._jobs[run_id] = {
+                "run_id": run_id,
+                "status": "running",
+                "phase_text": "正在结合上下文与历史数据修订分析报告…",
+                "live_trace": [],
+                "result": None,
+                "error": None,
+            }
+
+        def _worker() -> None:
+            try:
+                res = self.follow_up_run(
+                    run_id,
+                    clean_msg,
+                    strict_llm=strict_llm,
+                    progress_cb=lambda ev: self._on_graph_progress(run_id, ev),
+                )
+                with self._lock:
+                    job = self._jobs[run_id]
+                    job["status"] = "done"
+                    job["phase_text"] = f"已更新至第 {res.get('report_version', 2)} 版报告"
+                    job["result"] = res
+            except Exception as exc:
+                with self._lock:
+                    job = self._jobs[run_id]
+                    job["status"] = "error"
+                    job["error"] = f"{exc}"
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"run_id": run_id, "status": "running"}
+
+    def get_run_progress(self, run_id: str) -> Dict[str, Any]:
+        """Return current background execution phase, live CoT/tool trace, and completion result."""
+        with self._lock:
+            job = self._jobs.get(run_id)
+            if job is not None:
+                return {
+                    "run_id": run_id,
+                    "status": job["status"],
+                    "phase_text": job["phase_text"],
+                    "live_trace": list(job["live_trace"]),
+                    "result": job["result"],
+                    "error": job["error"],
+                }
+            known_live = run_id in self._sessions
+        if not known_live and self._find_run_dir(run_id) is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+        return {
+            "run_id": run_id,
+            "status": "idle",
+            "phase_text": "",
+            "live_trace": [],
+            "result": None,
+            "error": None,
+        }
 
     def follow_up_run(
         self,
@@ -3357,6 +3571,12 @@ class WorkbenchServer:
                     except KeyError:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
                     return
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "progress":
+                    try:
+                        self._send_json(HTTPStatus.OK, manager.get_run_progress(parts[2]))
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    return
                 if len(parts) == 2 and parts[0] == "threads":
                     try:
                         self._send_json(HTTPStatus.OK, manager.protocol_adapter.get_langgraph_thread(parts[1]))
@@ -3500,6 +3720,39 @@ class WorkbenchServer:
                         self._send_json(HTTPStatus.OK, res)
                     except KeyError:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except Exception as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": str(exc), "error_type": type(exc).__name__},
+                        )
+                    return
+                if parsed.path == "/api/resume_async":
+                    run_id = str(data.get("run_id") or "")
+                    try:
+                        res = manager.start_async_resume(run_id, data.get("resume"))
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except Exception as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": str(exc), "error_type": type(exc).__name__},
+                        )
+                    return
+                if parsed.path == "/api/followup_async":
+                    run_id = str(data.get("run_id") or "")
+                    message = str(data.get("message") or "")
+                    try:
+                        res = manager.start_async_followup(
+                            run_id,
+                            message,
+                            strict_llm=bool(data.get("strict_llm", False)),
+                        )
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     except Exception as exc:
                         self._send_json(
                             HTTPStatus.INTERNAL_SERVER_ERROR,

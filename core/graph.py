@@ -326,11 +326,22 @@ def build_specaudit_graph(
     searcher: Optional[AuthoritativeSourceSearcher] = None,
     enable_html_workbench: bool = True,
     store: Any = None,
+    progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
 ) -> Any:
     """Compile the SpecAudit LangGraph workflow with single-exit confluence through ``verifier``."""
 
     llm_impl = llm_client or StructuredLLMClient()
     searcher_impl = searcher or AuthoritativeSourceSearcher(llm_client=llm_impl)
+
+    def _emit_progress(state: SpecAuditState, phase_text: str, **extra: Any) -> None:
+        if progress_callback is None:
+            return
+        try:
+            payload: Dict[str, Any] = {"phase_text": phase_text}
+            payload.update(extra)
+            progress_callback(str(state.get("run_id") or ""), payload)
+        except Exception:
+            pass
 
     def _get_env_and_db(state: SpecAuditState) -> Tuple[LocalIsolatedEnv, RunDatabase]:
         return _resolve_env(state, env_factory=env_factory)
@@ -658,6 +669,7 @@ def build_specaudit_graph(
         return "collector" if state.get("plan_approved") is True else END
 
     def collector_node(state: SpecAuditState) -> Dict[str, Any]:
+        _emit_progress(state, "正在准备隔离研究沙箱与检索目标…")
         env, db = _get_env_and_db(state)
         plan_version = int(state["plan_version"])
 
@@ -692,6 +704,11 @@ def build_specaudit_graph(
                 llm_client=llm_impl,
                 searcher=searcher_impl,
                 fetcher=fetcher,
+                progress_callback=(
+                    (lambda ev: _emit_progress(state, str(ev.get("phase_text") or ""), **ev))
+                    if progress_callback is not None
+                    else None
+                ),
             )
             max_rounds = min(3, max(1, int(state.get("max_supplementation_rounds") or 3)))
             res_auto = auto_agent.run(
@@ -1032,6 +1049,7 @@ def build_specaudit_graph(
             {"region": "CN", "channel": "official_store", "price_type": "launch", "date": "2026-11-01"},
         )
         active_skus = [s["sku_name"] for s in plan.candidate_skus]
+        _emit_progress(state, "正在核对规格口径并计算价格、续航与口碑分布…")
         sub_ids = {q["id"] for q in plan.sub_questions}
         worksheet_ids: List[str] = []
         gap_records: List[Dict[str, Any]] = list(state.get("gap_records") or [])
@@ -1308,6 +1326,7 @@ def build_specaudit_graph(
         return payload
 
     def synthesizer_node(state: SpecAuditState) -> Dict[str, Any]:
+        _emit_progress(state, "正在交叉汇总各对比维度的分析结论与行动建议…")
         env, db = _get_env_and_db(state)
         brief = ResearchBrief.model_validate(state["brief"])
         plan = ResearchPlan.model_validate(state["plan"])
@@ -1379,6 +1398,7 @@ def build_specaudit_graph(
 
     def verifier_node(state: SpecAuditState) -> Dict[str, Any]:
         """Single-channel confluence gate: Stage 1 Python hard checks -> Stage 2 L2 Auditor."""
+        _emit_progress(state, "正在逐条核验结论与真实来源原文的一致性…")
         env, db = _get_env_and_db(state)
         plan = ResearchPlan.model_validate(state["plan"])
         comparable = state.get(
@@ -1498,6 +1518,7 @@ def build_specaudit_graph(
             executive_summary=state.get("executive_summary"),
         )
         trace_list = list(state.get("agent_trace") or [])
+        _emit_progress(state, "正在撰写结构化商业竞品分析报告并生成导出文档…")
         writer_agent = ReportWriterAgent(llm_client=llm_impl)
         written_report_obj = writer_agent.write_report(
             brief=brief,

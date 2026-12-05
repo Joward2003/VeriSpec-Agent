@@ -71,8 +71,17 @@ def _map_source_type(raw: str) -> Literal["official_spec", "lab_test", "ecommerc
     if val in {"price"}:
         return "official_spec"
     if val in {"review"}:
-        return "lab_test"
+        return "community_post"
     return "lab_test"
+
+
+def _to_hit_search_type(raw: str) -> Literal["spec", "price", "review"]:
+    val = (raw or "").strip().lower()
+    if val in {"price"}:
+        return "price"
+    if val in {"review", "lab_test", "ecommerce_review", "community_post"}:
+        return "review"
+    return "spec"
 
 
 def is_shell_command_safe(command: str) -> bool:
@@ -88,16 +97,20 @@ RESEARCH_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "使用权威白名单域名（含官网、中关村在线 detail.zol.com.cn、IT之家等）执行联网搜索，返回标题、URL与正文摘要，并自动留存本地文本快照供分析。",
+            "description": "使用权威与社区白名单域名（官网、中关村在线、IT之家、驱动之家、酷安、知乎、什么值得买、GSMArena等）执行联网搜索，每轮每款机型最多允许 3 次搜索。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "sku_name": {"type": "string", "description": "目标机型全称，例如 Xiaomi 15 Pro"},
-                    "source_type": {"type": "string", "enum": ["spec", "price", "review"], "description": "检索侧重点"},
+                    "source_type": {
+                        "type": "string",
+                        "enum": ["official_spec", "lab_test", "ecommerce_review", "community_post", "spec", "price", "review"],
+                        "description": "检索侧重点（official_spec=官网参数定价，lab_test=拆解/续航性能实测，ecommerce_review=电商购机评价，community_post=酷安/知乎真实口碑）",
+                    },
                     "queries": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "1-3 条精准搜索词（建议包含官网参数页或中关村在线规格对比词）",
+                        "description": "精准搜索词（每款机型每轮最多 3 条；建议拆分为官网参数、拆解实测、用户评价 3 个角度）",
                     },
                 },
                 "required": ["sku_name", "queries"],
@@ -108,7 +121,7 @@ RESEARCH_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "fetch_url",
-            "description": "抓取指定白名单 URL 网页正文并写入当前沙箱 snapshots/ 与 plaintext/，返回 evidence_id 与正文前 2000 字。",
+            "description": "抓取指定白名单 URL 网页正文并写入当前沙箱 snapshots/ 与 plaintext/，返回 evidence_id 与正文前 4000 字。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -243,10 +256,23 @@ class AutonomousResearchAgent:
         llm_client: StructuredLLMClient,
         searcher: Optional[AuthoritativeSourceSearcher] = None,
         fetcher: Optional[Callable[[str], str]] = None,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.llm_client = llm_client
         self.searcher = searcher or AuthoritativeSourceSearcher(llm_client=llm_client)
         self.fetcher = fetcher
+        self.progress_callback = progress_callback
+
+    def _emit_progress(self, phase_text: str, *, trace_item: Optional[Dict[str, Any]] = None) -> None:
+        if self.progress_callback is None:
+            return
+        try:
+            payload: Dict[str, Any] = {"phase_text": phase_text}
+            if trace_item is not None:
+                payload["trace_item"] = trace_item
+            self.progress_callback(payload)
+        except Exception:
+            pass
 
     def run(
         self,
@@ -275,11 +301,11 @@ class AutonomousResearchAgent:
         system_prompt = (
             "你是 VeriSpec 自主竞品调研与数据工程专家。你拥有运行在隔离沙箱内的全套检索、网页抓取、Python 编程和 CLI 终端工具权限。\n"
             "【工作原则】\n"
-            "1. 严格围绕用户的目标市场、机型清单和核查维度自主规划关键词，分轮检索并核验数据。\n"
-            "2. 你可以调用 `web_search` 搜索权威官网、中关村在线（zol.com.cn / detail.zol.com.cn）、IT之家、GSMArena、Notebookcheck 等；必要时用 `fetch_url` 深抓正文。\n"
-            "3. 所有抓取的正文都会落盘在当前目录的 `plaintext/*.txt` 与 `snapshots/*.html` 下。请主动使用 `run_shell`（如 grep/ls/wc）与 `run_python` 编写清洗核验脚本来精确抽取同存储版本（如 12GB+256GB / 256GB）官方首发价、120Hz LTPO、电池容量、快充与重负载口碑。\n"
-            "4. 找到明确出处并经核实的参数，请立即调用 `save_specs` 入库（必须附带真实存在的 `evidence_id`），绝不编造未在快照中找到的数字。\n"
-            "5. 本次任务最多允许 3 轮研究闭环：请持续核查，直到核心机型的关键规格与口碑证据全部集齐，或者在用尽手段确认确实缺失后调用 `finish_research`。"
+            "1. 严格围绕用户的目标市场、机型清单和核查维度，结合具体场景自主撰写搜索关键词，分轮检索并核验数据。\n"
+            "2. 对不同机型要灵活切换检索角度：official_spec 查官网/中关村在线首发价与基础规格；lab_test 查极客湾/IT之家/驱动之家续航实测与拆解（例如苹果官网不写 mAh 时，专门搜索 iPhone 16 拆解 电池容量 mAh）；ecommerce_review 与 community_post 查酷安、知乎、什么值得买、京东用户的真实好评与差评吐槽。\n"
+            "3. 轮次配额上限：共允许 3 轮研究闭环，每轮每款机型最多允许调用 3 次搜索词（例如 3 款机型每轮合计最多 9 次）。请勿对同一款机型重复无效检索，搜到入口 URL 后优先用 `fetch_url` 抓取完整正文并用 `run_python`/`run_shell` 提取参数与口碑。\n"
+            "4. 所有抓取正文均保存于 `plaintext/*.txt` 与 `snapshots/*.html`。找到明确出处并经核实的参数，立即调用 `save_specs` 入库（附真实 `evidence_id`），绝不编造未在快照中出现的数字。\n"
+            "5. 核心机型关键规格与用户真实口碑集齐，或确认公开信源确实未披露后，调用 `finish_research` 结束。"
         )
         user_prompt = (
             f"【调研简报】\n"
@@ -289,16 +315,22 @@ class AutonomousResearchAgent:
             f"- 目标市场与价位段: {brief.target_market}\n"
             f"- 核心决策问题: {brief.core_decision}\n"
             f"- 确认核查子问题:\n{json.dumps(sub_qs, ensure_ascii=False, indent=2)}\n\n"
-            "必须尽可能集齐每款对比机型的核心参数：`price_cny`（同口径官方首发价 CNY）、`ram_gb`、`storage_gb`、`display_refresh_hz`、`supports_ltpo`、`battery_mah`、`charging_w`，以及重负载发热/续航实测口碑。\n"
-            "现在开始第 1 轮自主检索与核验。"
+            "必须尽可能集齐每款对比机型的核心参数：`price_cny`（同口径官方首发价 CNY）、`ram_gb`、`storage_gb`、`display_refresh_hz`、`supports_ltpo`、`battery_mah`、`charging_w`，以及真实用户评价口碑（发热、续航、屏幕护眼、槽点反馈）。\n"
+            f"现在开始第 1 轮自主检索与核验（每款机型本轮上限 3 次检索，共 {max(1, len(skus)) * 3} 次检索额度）。"
         )
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
 
-        max_tool_turns = capped_rounds * 5
+        max_tool_turns = capped_rounds * 6
         logical_round = 1
+        per_sku_round_searches: Dict[str, int] = {}
+        max_searches_per_sku_round = 3
+        max_total_searches_round = max(3, len(skus) * max_searches_per_sku_round)
+        total_searches_this_round = 0
+
+        self._emit_progress(f"正在规划第 {logical_round}/{capped_rounds} 轮检索策略与搜索关键词…")
 
         for turn_idx in range(1, max_tool_turns + 1):
             t0 = time.monotonic()
@@ -319,22 +351,25 @@ class AutonomousResearchAgent:
             tool_calls = list(resp.get("tool_calls") or [])
 
             if reasoning_txt or (assistant_text and not tool_calls):
-                trace.append(
-                    {
-                        "round": logical_round,
-                        "step_type": "reasoning",
-                        "title": f"第 {logical_round} 轮 · 模型思考与决策",
-                        "reasoning_content": reasoning_txt or assistant_text,
-                        "tool_name": "",
-                        "tool_args": {},
-                        "code": "",
-                        "command": "",
-                        "stdout": assistant_text if reasoning_txt and assistant_text else "",
-                        "stderr": "",
-                        "exit_code": 0,
-                        "duration_ms": elapsed_ms,
-                        "timestamp": _now_iso(),
-                    }
+                r_entry = {
+                    "round": logical_round,
+                    "step_type": "reasoning",
+                    "title": f"第 {logical_round} 轮 · 模型思考与决策",
+                    "reasoning_content": reasoning_txt or assistant_text,
+                    "tool_name": "",
+                    "tool_args": {},
+                    "code": "",
+                    "command": "",
+                    "stdout": assistant_text if reasoning_txt and assistant_text else "",
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": elapsed_ms,
+                    "timestamp": _now_iso(),
+                }
+                trace.append(r_entry)
+                self._emit_progress(
+                    f"第 {logical_round}/{capped_rounds} 轮 · 正在思考检索线索与数据核验策略…",
+                    trace_item=r_entry,
                 )
 
             assistant_msg: Dict[str, Any] = {"role": "assistant", "content": assistant_text or None}
@@ -346,13 +381,16 @@ class AutonomousResearchAgent:
                 if logical_round >= capped_rounds:
                     break
                 logical_round += 1
+                per_sku_round_searches.clear()
+                total_searches_this_round = 0
                 missing_now = self._compute_missing_specs(db, skus)
+                self._emit_progress(f"正在开启第 {logical_round}/{capped_rounds} 轮补采检索…")
                 messages.append(
                     {
                         "role": "user",
                         "content": (
-                            f"进入第 {logical_round}/{capped_rounds} 轮：当前仍缺核心参数 {json.dumps(missing_now, ensure_ascii=False)}。"
-                            "请继续调用工具补采并入库；若确认集齐或无法获取，请调用 `finish_research`。"
+                            f"进入第 {logical_round}/{capped_rounds} 轮（本轮搜索配额已重置，每款机型最多 3 次）：当前仍缺核心参数 {json.dumps(missing_now, ensure_ascii=False)}。"
+                            "请针对缺失字段更换关键词、结合用户评价搜索或深抓参数页后入库；若确认集齐或无法获取，请调用 `finish_research`。"
                         ),
                     }
                 )
@@ -390,18 +428,39 @@ class AutonomousResearchAgent:
                 if fn_name == "web_search":
                     saw_search_in_turn = True
                     sku = str(args.get("sku_name") or (skus[0] if skus else brief.our_product))
-                    stype = str(args.get("source_type") or "spec")
+                    stype = str(args.get("source_type") or "official_spec")
                     queries = [str(q).strip() for q in (args.get("queries") or []) if str(q).strip()]
+                    sku_key = sku.lower()
+                    used_sku = per_sku_round_searches.get(sku_key, 0)
+                    rem_sku = max(0, max_searches_per_sku_round - used_sku)
+                    rem_total = max(0, max_total_searches_round - total_searches_this_round)
+                    allowed_n = min(len(queries), rem_sku, rem_total)
                     step_entry["title"] = f"联网搜索 · {sku} ({stype})"
-                    tool_result, ev_counter = self._exec_web_search(
-                        env=env,
-                        db=db,
-                        sku_name=sku,
-                        source_type=stype,
-                        queries=queries[:3],
-                        ori_question=brief.core_decision,
-                        ev_counter=ev_counter,
-                    )
+                    self._emit_progress(f"正在检索「{sku}」的权威参数与口碑信息（第 {logical_round}/{capped_rounds} 轮）…")
+                    if allowed_n <= 0:
+                        tool_result = {
+                            "provider": self.searcher.resolve_provider() or "none",
+                            "hits_count": 0,
+                            "hits": [],
+                            "quota_reached": True,
+                            "errors": [
+                                f"「{sku}」在本轮（第 {logical_round} 轮）已达到单机型 3 次搜索上限（本轮总搜索 {total_searches_this_round}/{max_total_searches_round}），"
+                                "请优先调用 fetch_url/run_python 处理已抓到的链接或保存规格，勿重复搜索。"
+                            ],
+                        }
+                    else:
+                        exec_queries = queries[:allowed_n]
+                        per_sku_round_searches[sku_key] = used_sku + len(exec_queries)
+                        total_searches_this_round += len(exec_queries)
+                        tool_result, ev_counter = self._exec_web_search(
+                            env=env,
+                            db=db,
+                            sku_name=sku,
+                            source_type=stype,
+                            queries=exec_queries,
+                            ori_question=brief.core_decision,
+                            ev_counter=ev_counter,
+                        )
                     step_entry["stdout"] = json.dumps(tool_result, ensure_ascii=False, indent=2)
 
                 elif fn_name == "fetch_url":
@@ -409,6 +468,7 @@ class AutonomousResearchAgent:
                     sku = str(args.get("sku_name") or brief.our_product)
                     stype = _map_source_type(str(args.get("source_type") or "official_spec"))
                     step_entry["title"] = f"抓取网页 · {url[:60]}"
+                    self._emit_progress(f"正在抓取网页详情（{extract_domain(url) or sku}）…")
                     tool_result, ev_counter = self._exec_fetch_url(
                         env=env,
                         db=db,
@@ -417,7 +477,7 @@ class AutonomousResearchAgent:
                         source_type=stype,
                         ev_counter=ev_counter,
                     )
-                    step_entry["stdout"] = _truncate(str(tool_result.get("preview") or json.dumps(tool_result, ensure_ascii=False)), 2000)
+                    step_entry["stdout"] = _truncate(str(tool_result.get("preview") or json.dumps(tool_result, ensure_ascii=False)), 4200)
 
                 elif fn_name == "run_python":
                     script_seq += 1
@@ -426,6 +486,7 @@ class AutonomousResearchAgent:
                     step_entry["step_type"] = "python"
                     step_entry["title"] = f"Python 脚本 · {purpose}"
                     step_entry["code"] = code
+                    self._emit_progress(f"正在运行数据处理与参数提取脚本：{purpose}…")
                     tool_result = self._exec_python(env, script_seq, code)
                     step_entry["stdout"] = str(tool_result.get("stdout") or "")
                     step_entry["stderr"] = str(tool_result.get("stderr") or "")
@@ -437,6 +498,7 @@ class AutonomousResearchAgent:
                     step_entry["step_type"] = "shell"
                     step_entry["title"] = f"CLI 终端 · {purpose}"
                     step_entry["command"] = cmd
+                    self._emit_progress(f"正在核对已采集的本地网页文本：{purpose}…")
                     tool_result = self._exec_shell(env, cmd)
                     step_entry["stdout"] = str(tool_result.get("stdout") or "")
                     step_entry["stderr"] = str(tool_result.get("stderr") or "")
@@ -445,12 +507,14 @@ class AutonomousResearchAgent:
                 elif fn_name == "save_specs":
                     specs_in = list(args.get("specs") or [])
                     step_entry["title"] = f"参数入库 · {len(specs_in)} 项"
+                    self._emit_progress(f"正在校验并入库 {len(specs_in)} 项实证规格参数…")
                     tool_result = self._exec_save_specs(db, specs_in)
                     step_entry["stdout"] = json.dumps(tool_result, ensure_ascii=False)
 
                 elif fn_name == "finish_research":
                     finished_payload = dict(args)
                     step_entry["title"] = "完成研究门禁评估"
+                    self._emit_progress("已完成证据与规格盘点，准备进入对比计算阶段…")
                     tool_result = {"acknowledged": True, "summary": str(args.get("summary") or "")}
                     step_entry["stdout"] = json.dumps(finished_payload, ensure_ascii=False, indent=2)
                     should_stop = True
@@ -462,6 +526,7 @@ class AutonomousResearchAgent:
 
                 step_entry["duration_ms"] = int((time.monotonic() - step_t0) * 1000)
                 trace.append(step_entry)
+                self._emit_progress(step_entry["title"], trace_item=step_entry)
                 messages.append(
                     {
                         "role": "tool",
@@ -472,8 +537,10 @@ class AutonomousResearchAgent:
 
             if should_stop:
                 break
-            if saw_search_in_turn and logical_round < capped_rounds:
+            if saw_search_in_turn and logical_round < capped_rounds and total_searches_this_round >= max_total_searches_round:
                 logical_round += 1
+                per_sku_round_searches.clear()
+                total_searches_this_round = 0
             elif turn_idx >= max_tool_turns - 1:
                 break
 
@@ -549,16 +616,17 @@ class AutonomousResearchAgent:
         results_out: List[Dict[str, Any]] = []
         errors: List[str] = []
         mapped_st = _map_source_type(source_type)
+        search_st = _to_hit_search_type(source_type)
 
         if provider in {"deepseek", "tavily", "serper"}:
             for q in queries:
                 try:
                     if provider == "deepseek":
-                        hits = self.searcher._search_deepseek(sku_name, source_type, q, ori_question=ori_question)
+                        hits = self.searcher._search_deepseek(sku_name, search_st, q, ori_question=ori_question)
                     elif provider == "tavily":
-                        hits = self.searcher._search_tavily(sku_name, source_type, q)
+                        hits = self.searcher._search_tavily(sku_name, search_st, q)
                     else:
-                        hits = self.searcher._search_serper(sku_name, source_type, q)
+                        hits = self.searcher._search_serper(sku_name, search_st, q)
                     for h in hits[:4]:
                         body = h.snapshot_text or h.snippet or ""
                         ev_id = ""
@@ -650,7 +718,7 @@ class AutonomousResearchAgent:
             "ok": bool(plain.strip()),
             "evidence_id": ev_id,
             "plain_text_path": rec.plain_text_path,
-            "preview": _truncate(plain, 1800),
+            "preview": _truncate(plain, 4000),
         }, ev_counter
 
     def _exec_python(self, env: LocalIsolatedEnv, seq: int, code: str) -> Dict[str, Any]:

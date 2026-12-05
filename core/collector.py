@@ -12,7 +12,19 @@ from core.db import RunDatabase
 from core.env import LocalIsolatedEnv
 from core.schemas import EvidenceRecord
 
-_STRIP_CONTENT_TAGS = {"script", "style", "noscript", "iframe", "object", "embed", "svg"}
+_STRIP_CONTENT_TAGS = {
+    "script",
+    "style",
+    "noscript",
+    "iframe",
+    "object",
+    "embed",
+    "svg",
+    "nav",
+    "header",
+    "footer",
+    "aside",
+}
 _BLOCK_TAGS = {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "br", "section", "article"}
 _VOID_TAGS = {"br", "hr", "img", "meta", "link", "input", "source", "wbr"}
 
@@ -227,7 +239,19 @@ import hashlib, html, json, os, pathlib, re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 
-STRIP_TAGS = {"script", "style", "noscript", "iframe", "object", "embed", "svg"}
+STRIP_TAGS = {
+    "script",
+    "style",
+    "noscript",
+    "iframe",
+    "object",
+    "embed",
+    "svg",
+    "nav",
+    "header",
+    "footer",
+    "aside",
+}
 BLOCK_TAGS = {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "br", "section", "article"}
 VOID_TAGS = {"br", "hr", "img", "meta", "link", "input", "source", "wbr"}
 
