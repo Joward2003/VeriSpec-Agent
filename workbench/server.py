@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -10,7 +11,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from urllib.parse import urlparse
 
 from langgraph.types import Command
@@ -18,9 +19,25 @@ from langgraph.types import Command
 from core.db import RunDatabase
 from core.env import LocalIsolatedEnv, create_env_backend
 from core.graph import build_specaudit_graph, create_sqlite_checkpointer
+from core.intent import (
+    _extract_models,
+    assign_scenario_candidate_skus,
+    build_scenario_sub_questions,
+)
 from core.llm import StructuredLLMClient
+from core.memory import LangGraphMemoryStore
+from core.research_agent import AutonomousResearchAgent
+from core.schemas import (
+    AuditTrailExport,
+    ResearchBrief,
+    ResearchPlan,
+    ResearchScenario,
+    WrittenReport,
+)
 from core.search import AuthoritativeSourceSearcher
-from core.synthesizer import SCENARIO_LABELS
+from core.synthesizer import SCENARIO_LABELS, build_report_sections
+from core.writer_agent import ReportWriterAgent
+from workbench.exporter import export_workbench_html
 from workbench.office_exporter import export_report_docx, export_worksheets_xlsx
 from workbench.protocol_adapter import LangGraphProtocolAdapter
 
@@ -159,6 +176,7 @@ _WEB_UI_HTML = """<!doctype html>
       width: var(--rail-w); flex: 0 0 var(--rail-w);
       background: var(--surface); border-right: 1px solid var(--border);
       display: flex; flex-direction: column; justify-content: space-between;
+      overflow: hidden;
       transition: width 150ms ease, flex-basis 150ms ease;
     }
     body.rail-collapsed .left-rail { width: 64px; flex-basis: 64px; }
@@ -191,10 +209,38 @@ _WEB_UI_HTML = """<!doctype html>
       font-size: 12px; font-weight: 600; text-align: left;
       display: flex; align-items: center; justify-content: space-between;
     }
+    .rail-sessions {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto;
+      padding: 10px 10px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .rail-sessions-hd {
+      font-size: 11px; font-weight: 700; color: var(--muted);
+      padding: 2px 6px 4px; letter-spacing: 0.04em;
+    }
+    .rail-session-list { display: flex; flex-direction: column; gap: 3px; }
+    .rail-session-item {
+      width: 100%; border: 1px solid transparent; background: transparent;
+      border-radius: 7px; padding: 7px 9px; text-align: left;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      color: var(--ink-2); font-size: 12px; cursor: pointer;
+    }
+    .rail-session-item:hover { background: var(--surface-soft); }
+    .rail-session-item.active {
+      background: var(--surface-tint); border-color: #BFDBFE; color: var(--cobalt); font-weight: 600;
+    }
+    .rail-session-title {
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0;
+    }
+    .rail-session-ver {
+      font-size: 10px; padding: 1px 5px; border-radius: 999px;
+      background: var(--surface-soft); border: 1px solid var(--border); color: var(--muted); flex: 0 0 auto;
+    }
     body.rail-collapsed .rail-brand-text,
     body.rail-collapsed .nav-label,
     body.rail-collapsed .nav-badge,
     body.rail-collapsed .rail-resume-btn,
+    body.rail-collapsed .rail-sessions,
     body.rail-collapsed .rail-foot-detail { display: none; }
     body.rail-collapsed .rail-hd { justify-content: center; }
     body.rail-collapsed .nav-btn { justify-content: center; padding: 9px 6px; }
@@ -719,6 +765,13 @@ _WEB_UI_HTML = """<!doctype html>
         </button>
       </div>
 
+      <div class="rail-sessions">
+        <div class="rail-sessions-hd">历史对话</div>
+        <div id="sidebar-session-list" class="rail-session-list">
+          <div class="sub-muted" style="font-size:11px;padding:4px 6px;">暂无历史对话</div>
+        </div>
+      </div>
+
       <div class="rail-foot">
         <div class="rail-foot-detail">
           <div>VeriSpec · 本地研究工作台</div>
@@ -891,6 +944,7 @@ _WEB_UI_HTML = """<!doctype html>
     };
 
     let currentRunId = null;
+    let activeCompletedRunId = null;
     let currentSide = "new";
     let historyReports = [];
     let selectedHistoryRunId = null;
@@ -899,6 +953,19 @@ _WEB_UI_HTML = """<!doctype html>
     let lastUserBubbleEl = null;
     let lastLoadingRowEl = null;
     let drawerState = null;
+
+    function syncFollowInputPlaceholder() {
+      const inp = document.getElementById("chat-follow-input");
+      if (!inp) return;
+      if (activeCompletedRunId) {
+        inp.placeholder = "继续追问、要求修改当前报告章节，或补充对比机型…";
+      } else {
+        inp.placeholder = "输入新的调研指令开启下一轮研究，或在上方 AI 卡片中选择响应…";
+      }
+      document.querySelectorAll("#sidebar-session-list .rail-session-item").forEach((el) => {
+        el.classList.toggle("active", el.getAttribute("data-srid") === currentRunId);
+      });
+    }
 
     function escapeHtml(str) {
       return String(str == null ? "" : str)
@@ -999,6 +1066,22 @@ _WEB_UI_HTML = """<!doctype html>
         if (repRes.ok) {
           const reps = await repRes.json();
           document.getElementById("history-count-badge").textContent = String(reps.length || 0);
+          const sessionBox = document.getElementById("sidebar-session-list");
+          if (sessionBox) {
+            if (!reps.length) {
+              sessionBox.innerHTML = `<div class="sub-muted" style="font-size:11px;padding:4px 6px;">暂无历史对话</div>`;
+            } else {
+              sessionBox.innerHTML = reps.slice(0, 20).map((r) => `
+                <button type="button" class="rail-session-item ${r.run_id === currentRunId ? "active" : ""}" data-srid="${escapeHtml(r.run_id)}" title="${escapeHtml(r.title || r.run_id)}">
+                  <span class="rail-session-title">${escapeHtml(r.title || r.run_id)}</span>
+                  <span class="rail-session-ver tabular">v${escapeHtml(r.report_version || 1)}</span>
+                </button>
+              `).join("");
+              sessionBox.querySelectorAll(".rail-session-item").forEach((btn) => {
+                btn.onclick = () => openHistoryChat(btn.getAttribute("data-srid"));
+              });
+            }
+          }
         }
       } catch (_err) {
         // ignore network hiccup on badge sync
@@ -1015,6 +1098,8 @@ _WEB_UI_HTML = """<!doctype html>
       if (!raw) return;
 
       lastRawPrompt = raw;
+      activeCompletedRunId = null;
+      syncFollowInputPlaceholder();
       closeClarifyDrawer();
       document.getElementById("chat-stream").innerHTML = "";
       switchView("chat");
@@ -1259,6 +1344,8 @@ _WEB_UI_HTML = """<!doctype html>
           scrollChatBottom();
           return;
         }
+        activeCompletedRunId = currentRunId;
+        syncFollowInputPlaceholder();
         setStepperStage("review");
         setStatus("执行完成 · 已发布", "ok");
         await renderDeliverableBubble(data, false);
@@ -1780,12 +1867,14 @@ _WEB_UI_HTML = """<!doctype html>
 
     async function openHistoryChat(runId) {
       currentRunId = runId;
+      activeCompletedRunId = runId;
       document.getElementById("run-info").textContent = runId;
-      document.getElementById("rail-active-run").textContent = `run: ${runId}`;
+      document.getElementById("rail-active-run").textContent = `当前会话：${runId}`;
+      syncFollowInputPlaceholder();
       document.getElementById("chat-stream").innerHTML = "";
       switchView("chat");
       setStepperStage("review");
-      setStatus("正在回放历史对话与分析记录", "ok");
+      setStatus("已载入历史会话 · 可继续追问或改稿", "ok");
       try {
         const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/chat`);
         const hist = await res.json();
@@ -1821,10 +1910,55 @@ _WEB_UI_HTML = """<!doctype html>
       }
     }
 
+    async function sendFollowUp(message) {
+      const targetRunId = activeCompletedRunId || currentRunId;
+      if (!targetRunId) {
+        await startRun(message);
+        return;
+      }
+      appendUserBubble(message);
+      setStepperStage("exec");
+      setStatus("正在根据追问更新报告…", "active");
+      const workingBody = createAiBubble("正在结合上下文调整分析报告", "更新中");
+      workingBody.innerHTML = `<div class="sub-muted">VeriSpec 正在读取本轮会话历史与已入库数据，定向修订报告章节并重新生成导出文件…</div>`;
+
+      try {
+        const res = await fetch("/api/followup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ run_id: targetRunId, message: message, strict_llm: false })
+        });
+        const data = await res.json();
+        workingBody.closest(".msg-row").remove();
+        if (!res.ok || data.error) {
+          renderErrorBubble("追问或报告修订失败", data.error || `HTTP ${res.status}`);
+          return;
+        }
+        currentRunId = data.run_id || targetRunId;
+        activeCompletedRunId = currentRunId;
+        syncFollowInputPlaceholder();
+        setStepperStage("review");
+        setStatus(`报告已更新至 v${data.report_version || 2}`, "ok");
+        await refreshSidebarCounts();
+        await renderDeliverableBubble(data, false);
+      } catch (err) {
+        workingBody.closest(".msg-row").remove();
+        renderErrorBubble("追问或报告修订失败", String(err));
+      }
+    }
+
     // ==================== WIRE EVENTS & INIT ====================
     document.getElementById("rail-toggle-btn").addEventListener("click", () => document.body.classList.toggle("rail-collapsed"));
     document.querySelectorAll(".nav-btn").forEach((b) => {
-      b.addEventListener("click", () => switchView(b.getAttribute("data-side")));
+      b.addEventListener("click", () => {
+        const side = b.getAttribute("data-side");
+        if (side === "new") {
+          activeCompletedRunId = null;
+          currentRunId = null;
+          syncFollowInputPlaceholder();
+        }
+        switchView(side);
+      });
     });
     document.getElementById("rail-back-to-chat").addEventListener("click", () => switchView("chat"));
     document.getElementById("refresh-queue-btn").addEventListener("click", () => loadReviewQueue(currentRunId));
@@ -1842,7 +1976,11 @@ _WEB_UI_HTML = """<!doctype html>
       const val = inp.value.trim();
       if (!val) return;
       inp.value = "";
-      startRun(val);
+      if (activeCompletedRunId) {
+        sendFollowUp(val);
+      } else {
+        startRun(val);
+      }
     });
     document.getElementById("chat-follow-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -1892,6 +2030,9 @@ class WorkflowSessionManager:
         self.fetcher = fetcher
         self._lock = threading.Lock()
         self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._jobs: Dict[str, Dict[str, Any]] = {}
+        mem_db_path = Path(self.runs_root).resolve().parent / "long_term_memory.sqlite"
+        self.memory_store = LangGraphMemoryStore(mem_db_path)
         self.protocol_adapter = LangGraphProtocolAdapter(
             runs_root=runs_root,
             env_backend=env_backend,
@@ -1970,6 +2111,138 @@ class WorkflowSessionManager:
                 payload={"report_status": out.get("report_status")},
             )
 
+    def _sync_memory_preferences(self, out: Dict[str, Any]) -> None:
+        """Persist confirmed product, market, scenario, and focus dimensions into LangGraph SqliteStore."""
+        brief_raw = out.get("brief")
+        plan_raw = out.get("plan")
+        brief: Dict[str, Any] = brief_raw if isinstance(brief_raw, dict) else {}
+        plan: Dict[str, Any] = plan_raw if isinstance(plan_raw, dict) else {}
+        our_product = str(brief.get("our_product") or "").strip()
+        target_market = str(brief.get("target_market") or "").strip()
+        scenario = str(brief.get("scenario") or "").strip()
+        if not (our_product or scenario or target_market):
+            return
+        cand_raw = plan.get("candidate_skus")
+        cand_list = cand_raw if isinstance(cand_raw, list) else []
+        cand_skus = [
+            str(item.get("sku_name") or "").strip()
+            for item in cand_list
+            if isinstance(item, dict) and str(item.get("sku_name") or "").strip()
+        ]
+        focus_raw = brief.get("focus_metrics")
+        focus_list = focus_raw if isinstance(focus_raw, list) else []
+        focus_metrics = [
+            str(m).strip() for m in focus_list if str(m).strip()
+        ]
+        self.memory_store.record_session_preferences(
+            our_product=our_product,
+            target_market=target_market,
+            scenario=scenario,
+            focus_metrics=focus_metrics,
+            candidate_skus=cand_skus,
+        )
+
+    def _get_or_rehydrate_session(self, run_id: str) -> Dict[str, Any]:
+        """Return live in-memory session or rehydrate from SqliteSaver + disk exports."""
+        with self._lock:
+            sess = self._sessions.get(run_id)
+        if sess is not None:
+            return sess
+
+        run_dir = self._find_run_dir(run_id)
+        if run_dir is None:
+            raise KeyError(f"Unknown run_id: {run_id}")
+
+        env = create_env_backend(run_id, runs_root=self.runs_root, env_backend=self.env_backend)
+        saver, conn = create_sqlite_checkpointer(env)
+        graph = build_specaudit_graph(
+            checkpointer=saver,
+            store=self.memory_store.store,
+            fetcher=self.fetcher,
+            llm_client=self.llm_client,
+            searcher=self.searcher,
+        )
+        config = {"configurable": {"thread_id": run_id}}
+
+        last_state: Dict[str, Any] = {
+            "run_id": run_id,
+            "runs_root": self.runs_root,
+            "env_backend": self.env_backend,
+        }
+        try:
+            snap = graph.get_state(config)
+            if snap is not None and isinstance(getattr(snap, "values", None), dict) and snap.values:
+                last_state.update(dict(snap.values))
+                snap_tasks = getattr(snap, "tasks", None) or ()
+                snap_interrupts = [
+                    intr
+                    for task in snap_tasks
+                    for intr in (getattr(task, "interrupts", None) or ())
+                ]
+                if snap_interrupts and "__interrupt__" not in last_state:
+                    last_state["__interrupt__"] = snap_interrupts
+        except Exception:
+            pass
+
+        exports_dir = run_dir / "exports"
+        pub_json = _pick_latest_export(exports_dir, ("published_report_v*.json",))
+        draft_json = _pick_latest_export(exports_dir, ("draft_report_v*.json",))
+        latest_json = pub_json or draft_json
+        if latest_json is not None and latest_json.exists():
+            try:
+                meta = json.loads(latest_json.read_text(encoding="utf-8"))
+                for key in (
+                    "brief",
+                    "plan",
+                    "report_sections",
+                    "written_report",
+                    "agent_trace",
+                    "report_status",
+                    "analysis_gaps",
+                    "plan_version",
+                    "report_version",
+                    "report_content_sha256",
+                    "export_mode",
+                ):
+                    if key not in last_state or not last_state.get(key):
+                        if meta.get(key) is not None:
+                            last_state[key] = meta[key]
+                if pub_json is not None:
+                    last_state.setdefault("published_report_path", str(pub_json))
+                if draft_json is not None:
+                    last_state.setdefault("draft_report_path", str(draft_json))
+            except Exception:
+                pass
+        for state_key, patterns in (
+            ("published_workbench_path", ("published_workbench_v*.html",)),
+            ("draft_workbench_path", ("draft_workbench_v*.html",)),
+            ("published_docx_path", ("published_report_v*.docx",)),
+            ("draft_docx_path", ("draft_report_v*.docx",)),
+            ("published_xlsx_path", ("published_worksheets_v*.xlsx",)),
+            ("draft_xlsx_path", ("draft_worksheets_v*.xlsx",)),
+        ):
+            picked = _pick_latest_export(exports_dir, patterns)
+            if picked is not None and picked.exists() and not last_state.get(state_key):
+                last_state[state_key] = str(picked)
+
+        rehydrated = {
+            "graph": graph,
+            "config": config,
+            "env": env,
+            "conn": conn,
+            "last_state": last_state,
+        }
+        with self._lock:
+            existing = self._sessions.get(run_id)
+            if existing is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return existing
+            self._sessions[run_id] = rehydrated
+        return rehydrated
+
     def start_run(
         self,
         raw_request: str,
@@ -1983,16 +2256,19 @@ class WorkflowSessionManager:
         saver, conn = create_sqlite_checkpointer(env)
         graph = build_specaudit_graph(
             checkpointer=saver,
+            store=self.memory_store.store,
             fetcher=self.fetcher,
             llm_client=self.llm_client,
             searcher=self.searcher,
         )
         config = {"configurable": {"thread_id": run_id}}
+        memory_hint = self.memory_store.format_prompt_hint()
         initial_state: Dict[str, Any] = {
             "run_id": run_id,
             "runs_root": self.runs_root,
             "env_backend": self.env_backend,
             "raw_request": raw_request,
+            "memory_hint": memory_hint,
             "auto_publish_report": bool(auto_publish),
             "strict_llm": bool(strict_llm),
             "max_supplementation_rounds": 3,
@@ -2023,14 +2299,12 @@ class WorkflowSessionManager:
                 "conn": conn,
                 "last_state": out,
             }
+        self._sync_memory_preferences(out)
         self._record_state_to_chat(env, run_id, out)
         return self._format_response(run_id, out)
 
     def resume_run(self, run_id: str, resume_payload: Any) -> Dict[str, Any]:
-        with self._lock:
-            sess = self._sessions.get(run_id)
-        if sess is None:
-            raise KeyError(f"Unknown run_id: {run_id}")
+        sess = self._get_or_rehydrate_session(run_id)
         env = sess["env"]
         if isinstance(resume_payload, dict):
             if resume_payload.get("approved") is True:
@@ -2059,8 +2333,326 @@ class WorkflowSessionManager:
             )
             raise
         sess["last_state"] = out
+        self._sync_memory_preferences(out)
         self._record_state_to_chat(env, run_id, out)
         return self._format_response(run_id, out)
+
+    def follow_up_run(
+        self,
+        run_id: str,
+        message: str,
+        *,
+        strict_llm: bool = False,
+        progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Dict[str, Any]:
+        """Handle multi-turn follow-up prompts: either incremental research or targeted report revision."""
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            raise ValueError("追问或修改指令不能为空。")
+
+        sess = self._get_or_rehydrate_session(run_id)
+        env = sess["env"]
+        state = dict(sess["last_state"])
+        db = RunDatabase(env)
+
+        self._append_chat_event(env, role="user", kind="followup", title="追问与修改要求", text=clean_msg)
+        chat_history = self.get_chat_history(run_id).get("messages", [])
+
+        brief_raw = dict(state.get("brief") or {})
+        scenario_raw = str(brief_raw.get("scenario") or "feature_launch")
+        if scenario_raw not in {"feature_launch", "new_product_pitch", "post_launch_review"}:
+            scenario_raw = "feature_launch"
+        brief_obj = ResearchBrief(
+            brief_id=str(brief_raw.get("brief_id") or f"brief_{run_id}"),
+            our_product=str(brief_raw.get("our_product") or "目标主力机型"),
+            scenario=cast(ResearchScenario, scenario_raw),
+            target_market=str(brief_raw.get("target_market") or "目标价位段市场"),
+            target_users=str(brief_raw.get("target_users") or "主流换机用户"),
+            core_decision=str(brief_raw.get("core_decision") or clean_msg),
+            audience=str(brief_raw.get("audience") or "产品评审会（PM / MI）"),
+            constraints=[str(x) for x in (brief_raw.get("constraints") or [])],
+        )
+
+        plan_raw = dict(state.get("plan") or {})
+        existing_cand = list(plan_raw.get("candidate_skus") or [])
+        existing_sku_names = [
+            str(s.get("sku_name") or "").strip()
+            for s in existing_cand
+            if isinstance(s, dict) and str(s.get("sku_name") or "").strip()
+        ]
+        if not existing_sku_names:
+            existing_sku_names = [brief_obj.our_product]
+            existing_cand = assign_scenario_candidate_skus(
+                brief_obj.scenario, existing_sku_names, brief_obj.our_product
+            )
+
+        mentioned_models = _extract_models(clean_msg)
+        existing_lower = {name.lower() for name in existing_sku_names}
+        new_models = [m for m in mentioned_models if m.lower() not in existing_lower]
+
+        agent_trace = list(state.get("agent_trace") or [])
+        analysis_gaps = list(state.get("analysis_gaps") or [])
+        mode = "rewrite_only"
+
+        if new_models:
+            mode = "incremental_research"
+            merged_names = list(existing_sku_names) + new_models
+            existing_cand = assign_scenario_candidate_skus(
+                brief_obj.scenario, merged_names, brief_obj.our_product
+            )
+            plan_raw["candidate_skus"] = existing_cand
+            if progress_cb is not None:
+                progress_cb({"phase_text": f"正在补充检索 {', '.join(new_models)} 的参数与口碑数据…"})
+
+        plan_obj = ResearchPlan(
+            plan_version=int(plan_raw.get("plan_version") or state.get("plan_version") or 1),
+            brief_id=str(plan_raw.get("brief_id") or brief_obj.brief_id),
+            candidate_skus=existing_cand,
+            sub_questions=list(plan_raw.get("sub_questions") or build_scenario_sub_questions(brief_obj.scenario)),
+            approved=True,
+        )
+
+        if mode == "incremental_research":
+            research_agent = AutonomousResearchAgent(
+                llm_client=self.llm_client,
+                searcher=self.searcher,
+                fetcher=self.fetcher,
+            )
+            try:
+                res = research_agent.run(
+                    brief=brief_obj,
+                    plan=plan_obj,
+                    env=env,
+                    db=db,
+                    max_rounds=2,
+                    strict_llm=strict_llm,
+                )
+                if res.agent_trace:
+                    agent_trace.extend(res.agent_trace)
+            except Exception as exc:
+                if strict_llm:
+                    raise
+                agent_trace.append(
+                    {
+                        "round": 0,
+                        "step_type": "reasoning",
+                        "title": "补充机型检索降级说明",
+                        "reasoning_content": f"增量检索跳过或未完整命中：{exc}",
+                        "tool_name": "",
+                        "tool_args": {},
+                        "code": "",
+                        "command": "",
+                        "stdout": "",
+                        "stderr": "",
+                        "exit_code": 0,
+                        "duration_ms": 0,
+                        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                )
+
+        if progress_cb is not None:
+            progress_cb({"phase_text": "正在结合历史会话上下文与新要求修订商业分析报告…"})
+
+        claims = db.list_claims()
+        recommendations = db.list_recommendations()
+        raw_written = state.get("written_report") or (state.get("report_sections") or {}).get("written_report")
+        if isinstance(raw_written, dict) and raw_written.get("sections"):
+            existing_wr = WrittenReport.model_validate(raw_written)
+        else:
+            existing_wr = ReportWriterAgent(llm_client=None).write_report(
+                brief=brief_obj,
+                plan=plan_obj,
+                env=env,
+                db=db,
+                claims=claims,
+                recommendations=recommendations,
+                analysis_gaps=analysis_gaps,
+                export_mode=str(state.get("export_mode") or "internal_review"),
+                report_status=str(state.get("report_status") or "complete"),
+            )
+
+        writer = ReportWriterAgent(llm_client=self.llm_client)
+        revised_wr = writer.revise_report(
+            existing_report=existing_wr,
+            user_instruction=clean_msg,
+            chat_history=chat_history,
+            brief=brief_obj,
+            plan=plan_obj,
+            env=env,
+            db=db,
+            claims=claims,
+            recommendations=recommendations,
+            analysis_gaps=analysis_gaps,
+            strict_llm=strict_llm,
+        )
+        if writer.last_reasoning_content:
+            agent_trace.append(
+                {
+                    "round": 0,
+                    "step_type": "reasoning",
+                    "title": "多轮追问改稿 · 思维链",
+                    "reasoning_content": writer.last_reasoning_content,
+                    "tool_name": "",
+                    "tool_args": {},
+                    "code": "",
+                    "command": "",
+                    "stdout": clean_msg,
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+            )
+
+        new_version = int(state.get("report_version") or 1) + 1
+        export_mode = str(state.get("export_mode") or "internal_review")
+        report_status = str(state.get("report_status") or "complete")
+        revised_dict = revised_wr.model_dump()
+
+        pub_sections = build_report_sections(
+            brief_obj,
+            plan_obj,
+            claims,
+            recommendations,
+            analysis_gaps,
+            export_mode=export_mode,
+            executive_summary=revised_wr.introduction,
+        )
+        pub_sections["written_report"] = revised_dict
+        pub_sections["agent_trace"] = agent_trace
+
+        content_sha = hashlib.sha256(
+            json.dumps(
+                {
+                    "version": new_version,
+                    "title": revised_wr.title,
+                    "introduction": revised_wr.introduction,
+                    "sections": revised_dict.get("sections"),
+                    "conclusion": revised_wr.conclusion,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        audit_trail = AuditTrailExport(
+            run_id=run_id,
+            plan_version=plan_obj.plan_version,
+            report_version=new_version,
+            report_content_sha256=content_sha,
+            export_mode="external_demo" if export_mode == "external_demo" else "internal_review",
+            reviewer_name="followup_session",
+            reviewed_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            claim_decisions=[
+                {"claim_id": c.claim_id, "human_review": c.verification.human_review} for c in claims
+            ],
+        )
+
+        pub_payload = {
+            "run_id": run_id,
+            "plan_version": plan_obj.plan_version,
+            "report_version": new_version,
+            "report_content_sha256": content_sha,
+            "export_mode": export_mode,
+            "report_status": report_status,
+            "analysis_gaps": analysis_gaps,
+            "brief": brief_obj.model_dump(),
+            "plan": plan_obj.model_dump(),
+            "report_sections": pub_sections,
+            "written_report": revised_dict,
+            "agent_trace": agent_trace,
+            "published_claims": [c.model_dump() for c in claims],
+            "published_recommendations": [r.model_dump() for r in recommendations],
+        }
+        pub_path = env.write_text(
+            f"exports/published_report_v{new_version}.json",
+            json.dumps(pub_payload, ensure_ascii=False, indent=2),
+        )
+        pub_xlsx = export_worksheets_xlsx(
+            env,
+            db,
+            output_rel_path=f"exports/published_worksheets_v{new_version}.xlsx",
+            run_id=run_id,
+            brief_dict=brief_obj.model_dump(),
+            plan_dict=plan_obj.model_dump(),
+            report_version=new_version,
+            export_mode=export_mode,
+            only_publishable=False,
+        )
+        pub_docx = export_report_docx(
+            env,
+            db,
+            output_rel_path=f"exports/published_report_v{new_version}.docx",
+            run_id=run_id,
+            brief_dict=brief_obj.model_dump(),
+            plan_dict=plan_obj.model_dump(),
+            plan_version=plan_obj.plan_version,
+            report_version=new_version,
+            report_content_sha256=content_sha,
+            export_mode=export_mode,
+            analysis_gaps=analysis_gaps,
+            only_publishable=False,
+            written_report=revised_dict,
+        )
+        pub_wb = export_workbench_html(
+            env,
+            db,
+            output_rel_path=f"exports/published_workbench_v{new_version}.html",
+            run_id=run_id,
+            brief_dict=brief_obj.model_dump(),
+            plan_version=plan_obj.plan_version,
+            report_version=new_version,
+            report_content_sha256=content_sha,
+            export_mode=export_mode,
+            report_status=report_status,
+            analysis_gaps=analysis_gaps,
+            isolation_meta=dict(state.get("isolation_meta") or {"backend_kind": env.backend_kind}),
+            rewritten_prompt=str(state.get("rewritten_prompt") or ""),
+            audit_trail=audit_trail.model_dump(),
+            report_sections=pub_sections,
+            plan_dict=plan_obj.model_dump(),
+            xlsx_path=pub_xlsx,
+            docx_path=pub_docx,
+            only_publishable=False,
+        )
+
+        state.update(
+            {
+                "brief": brief_obj.model_dump(),
+                "plan": plan_obj.model_dump(),
+                "plan_version": plan_obj.plan_version,
+                "report_version": new_version,
+                "report_content_sha256": content_sha,
+                "written_report": revised_dict,
+                "executive_summary": revised_wr.introduction,
+                "report_sections": pub_sections,
+                "agent_trace": agent_trace,
+                "published_report_path": str(pub_path),
+                "published_xlsx_path": str(pub_xlsx),
+                "published_docx_path": str(pub_docx),
+                "published_workbench_path": str(pub_wb),
+            }
+        )
+        sess["last_state"] = state
+        self._sync_memory_preferences(state)
+        self._append_chat_event(
+            env,
+            role="assistant",
+            kind="deliverable",
+            title=f"{revised_wr.title}（第 {new_version} 版）",
+            badge=f"v{new_version}",
+            text=revised_wr.subtitle or revised_wr.introduction[:160],
+            payload={"report_version": new_version, "mode": mode},
+        )
+        return {
+            "run_id": run_id,
+            "status": "completed",
+            "mode": mode,
+            "report_version": new_version,
+            "report_status": report_status,
+            "published_report_path": str(pub_path),
+            "published_workbench_path": str(pub_wb),
+        }
 
     def _find_run_dir(self, run_id: str) -> Optional[Path]:
         if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id:
@@ -2598,10 +3190,7 @@ class WorkflowSessionManager:
         raise KeyError(f"No JSON report found for run_id: {run_id}")
 
     def get_protocol_state(self, run_id: str) -> Dict[str, Any]:
-        with self._lock:
-            sess = self._sessions.get(run_id)
-        if sess is None:
-            raise KeyError(f"Unknown run_id: {run_id}")
+        sess = self._get_or_rehydrate_session(run_id)
         out = sess["last_state"]
         formatted = self._format_response(run_id, out)
         formatted["report_version"] = out.get("report_version")
@@ -2630,6 +3219,7 @@ class WorkflowSessionManager:
 
     def close_all(self) -> None:
         self.protocol_adapter.close()
+        self.memory_store.close()
         with self._lock:
             for sess in self._sessions.values():
                 try:
@@ -2910,6 +3500,26 @@ class WorkbenchServer:
                         self._send_json(HTTPStatus.OK, res)
                     except KeyError:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except Exception as exc:
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": str(exc), "error_type": type(exc).__name__},
+                        )
+                    return
+                if parsed.path == "/api/followup":
+                    run_id = str(data.get("run_id") or "")
+                    message = str(data.get("message") or "")
+                    try:
+                        res = manager.follow_up_run(
+                            run_id,
+                            message,
+                            strict_llm=bool(data.get("strict_llm", False)),
+                        )
+                        self._send_json(HTTPStatus.OK, res)
+                    except KeyError:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Run not found"})
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     except Exception as exc:
                         self._send_json(
                             HTTPStatus.INTERNAL_SERVER_ERROR,

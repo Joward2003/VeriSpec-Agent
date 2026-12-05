@@ -96,13 +96,19 @@ class SqlStore:
 @pytest.fixture(autouse=True)
 def isolated_boundaries() -> Iterator[None]:
     from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.store.memory import InMemoryStore
 
     stores: dict[Path, SqlStore] = {}
     savers: dict[Path, MemorySaver] = {}
+    mem_stores: dict[Path, InMemoryStore] = {}
 
     def connect(path: str | Path, **_kwargs: object) -> MagicMock:
         key = Path(path)
-        assert key.name in {"specaudit.db", "checkpoints.sqlite"}, f"Unexpected SQLite path: {key}"
+        assert key.name in {
+            "specaudit.db",
+            "checkpoints.sqlite",
+            "long_term_memory.sqlite",
+        }, f"Unexpected SQLite path: {key}"
         connection = MagicMock(spec=sqlite3.Connection)
         connection.__enter__.return_value = connection
         connection.db_path = key
@@ -120,12 +126,19 @@ def isolated_boundaries() -> Iterator[None]:
             savers[key] = saver
         return savers[key]
 
+    def make_mem_store(connection: MagicMock) -> InMemoryStore:
+        key = connection.db_path
+        if key not in mem_stores:
+            mem_stores[key] = InMemoryStore()
+        return mem_stores[key]
+
     with (
         _offline_configuration(),
         patch("core.llm.load_dotenv_file", autospec=True),
         patch("core.search.load_dotenv_file", autospec=True),
         patch("sqlite3.connect", autospec=True, side_effect=connect),
         patch("core.graph.SqliteSaver", autospec=True, side_effect=make_saver),
+        patch("core.memory.SqliteStore", autospec=True, side_effect=make_mem_store),
         patch.object(httpx.HTTPTransport, "handle_request", autospec=True, side_effect=_blocked) as sync_http,
         patch.object(httpx.AsyncHTTPTransport, "handle_async_request", autospec=True, side_effect=_blocked) as async_http,
         patch.object(socket.socket, "connect", side_effect=_blocked) as connect_socket,

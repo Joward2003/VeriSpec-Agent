@@ -799,6 +799,129 @@ class ReportWriterAgent:
             report = sanitize_written_report_for_external(report, brief)
         return report
 
+    def revise_report(
+        self,
+        *,
+        existing_report: WrittenReport,
+        user_instruction: str,
+        chat_history: Sequence[Dict[str, Any]],
+        brief: ResearchBrief,
+        plan: ResearchPlan,
+        env: LocalIsolatedEnv,
+        db: RunDatabase,
+        claims: Sequence[AuditableClaim],
+        recommendations: Sequence[ActionRecommendation],
+        analysis_gaps: Sequence[str],
+        strict_llm: bool = False,
+    ) -> WrittenReport:
+        """Revise an existing ``WrittenReport`` in response to a multi-turn user follow-up."""
+        self.last_reasoning_content = ""
+        ctx = build_writing_context(
+            brief=brief,
+            plan=plan,
+            env=env,
+            db=db,
+            claims=claims,
+            recommendations=recommendations,
+            analysis_gaps=analysis_gaps,
+            export_mode="internal_review",
+            report_status="complete",
+        )
+        revised: Optional[WrittenReport] = None
+        if self._is_llm_available():
+            try:
+                tpl = self.registry.get("writer_followup_revision")
+                llm_ctx = dict(ctx)
+                llm_ctx["evidence_excerpts"] = [
+                    {k: v for k, v in ex.items() if k != "plain_excerpt"}
+                    for ex in ctx.get("evidence_excerpts", [])
+                ]
+                compact_existing = {
+                    "title": existing_report.title,
+                    "subtitle": existing_report.subtitle,
+                    "tags": existing_report.tags,
+                    "introduction": existing_report.introduction,
+                    "sections": [s.model_dump() for s in existing_report.sections],
+                    "conclusion": existing_report.conclusion,
+                }
+                compact_history = [
+                    {"role": m.get("role"), "text": str(m.get("text") or "")[:300]}
+                    for m in list(chat_history)[-8:]
+                ]
+                sys_prompt, usr_prompt = tpl.render(
+                    {
+                        "user_instruction": user_instruction,
+                        "chat_history_json": compact_history,
+                        "existing_report_json": compact_existing,
+                        "writing_context_json": llm_ctx,
+                    }
+                )
+                raw = self.llm_client.complete_json(  # type: ignore[union-attr]
+                    system_prompt=sys_prompt,
+                    user_prompt=usr_prompt,
+                    tools=None,
+                    temperature=0.2,
+                )
+                if isinstance(raw, dict):
+                    self.last_reasoning_content = str(raw.get("_reasoning_content") or "").strip()
+                revised = self._parse_llm_report(
+                    raw,
+                    brief=brief,
+                    template_id="writer_followup_revision",
+                    provider_fallback=str(getattr(self.llm_client, "active_provider", None) or "llm"),
+                )
+                if revised is None and strict_llm:
+                    raise RuntimeError("多轮追问改稿返回 JSON 缺少完整章节结构。")
+            except Exception as exc:
+                if strict_llm:
+                    raise RuntimeError(f"多轮改稿大模型调用失败：{exc}") from exc
+                revised = None
+        elif strict_llm:
+            raise RuntimeError("未配置可用大模型 API Key，无法执行多轮改稿。")
+
+        if revised is None:
+            # Deterministic offline revision: preserve existing chapters & append grounded follow-up block.
+            base = _build_deterministic_written_report(
+                ctx=ctx,
+                brief=brief,
+                template_id="writer_followup_revision",
+            )
+            sections_copy = list(existing_report.sections) if existing_report.sections else list(base.sections)
+            if sections_copy:
+                last_sec = sections_copy[-1]
+                updated_subs = list(last_sec.subsections) + [
+                    ReportSubsection(
+                        subheading="补充响应 · 针对本轮追问",
+                        paragraphs=[f"结合已入库 {len(ctx['spec_matrix'])} 款机型规格与 {len(ctx['evidence_excerpts'])} 份权威信源，围绕您的最新要求（{user_instruction}）已完成定向梳理："],
+                        bullet_points=[
+                            f"**{row['sku_name']}**：首发价 {_fmt_price(row.get('price_cny'))}，屏幕 {_fmt_num(row.get('display_refresh_hz'), 'Hz')}，电池 {_fmt_num(row.get('battery_mah'), 'mAh')}，快充 {_fmt_num(row.get('charging_w'), 'W')}"
+                            for row in ctx["spec_matrix"]
+                        ],
+                    )
+                ]
+                sections_copy[-1] = ReportChapter(
+                    heading=last_sec.heading,
+                    lead_paragraph=last_sec.lead_paragraph,
+                    subsections=updated_subs,
+                    chart_key=last_sec.chart_key,
+                    takeaway=last_sec.takeaway,
+                )
+            revised = WrittenReport(
+                title=existing_report.title or base.title,
+                subtitle=existing_report.subtitle or base.subtitle,
+                scenario=brief.scenario,
+                tags=list(existing_report.tags or base.tags),
+                published_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                toc=[s.heading for s in sections_copy],
+                introduction=existing_report.introduction or base.introduction,
+                sections=sections_copy,
+                conclusion=existing_report.conclusion or base.conclusion,
+                writer_provider="deterministic_fallback",
+                template_id="writer_followup_revision",
+            )
+            revised.markdown = render_written_report_markdown(revised)
+        return revised
+
     def _parse_llm_report(
         self,
         raw: Any,

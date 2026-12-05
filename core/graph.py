@@ -85,6 +85,7 @@ class SpecAuditState(TypedDict, total=False):
     run_id: str
     runs_root: str
     raw_request: str
+    memory_hint: str
     rewritten_prompt: str
     intent_provider: str
     synthesis_provider: str
@@ -324,6 +325,7 @@ def build_specaudit_graph(
     llm_client: Optional[StructuredLLMClient] = None,
     searcher: Optional[AuthoritativeSourceSearcher] = None,
     enable_html_workbench: bool = True,
+    store: Any = None,
 ) -> Any:
     """Compile the SpecAudit LangGraph workflow with single-exit confluence through ``verifier``."""
 
@@ -358,10 +360,13 @@ def build_specaudit_graph(
         agent_trace: List[Dict[str, Any]] = list(state.get("agent_trace") or [])
         strict_mode = bool(state.get("strict_llm"))
 
+        memory_hint = str(state.get("memory_hint") or "").strip()
         if raw_request or missing_required:
             recognize_ctx = dict(brief_dict)
             if targets:
                 recognize_ctx["_skip_sku_clarification"] = True
+            if memory_hint:
+                recognize_ctx["memory_hint"] = memory_hint
             intent_res = recognize_and_rewrite_intent(
                 raw_request or brief_dict.get("core_decision") or "",
                 existing_brief=recognize_ctx,
@@ -508,7 +513,7 @@ def build_specaudit_graph(
                 brief.scenario, seen_skus, brief.our_product
             )
         else:
-            candidate_names = hint_skus or [brief.our_product]
+            candidate_names = [brief.our_product, *hint_skus] if brief.our_product else list(hint_skus)
             for sku in candidate_names:
                 if sku not in seen_skus:
                     seen_skus.append(sku)
@@ -1899,7 +1904,7 @@ def build_specaudit_graph(
     builder.add_edge("exporter", "human_review")
     builder.add_edge("human_review", END)
 
-    return builder.compile(checkpointer=checkpointer)
+    return builder.compile(checkpointer=checkpointer, store=store)
 
 
 def create_sqlite_checkpointer(env: LocalIsolatedEnv) -> Tuple[SqliteSaver, sqlite3.Connection]:

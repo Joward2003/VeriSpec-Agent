@@ -638,7 +638,7 @@ def build_scenario_sub_questions(
         ]
     return [
         {"id": "sq_spec", "question": "核心硬件基准规格对比"},
-        {"id": "sq_price", "question": "同口径 SKU 价差梯度分析"},
+        {"id": "sq_price", "question": "同口径存储版本价差梯度分析"},
         {"id": "sq_coverage", "question": "入选样本内 120Hz LTPO 支持度统计"},
         {"id": "sq_gap", "question": "高刷卖点与真实重负载体验落差核查"},
     ]
