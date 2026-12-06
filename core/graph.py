@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from urllib.parse import urlparse
@@ -39,6 +40,7 @@ from core.intent import (
     assign_scenario_candidate_skus,
     build_rewritten_prompt,
     build_scenario_sub_questions,
+    is_hypothetical_concept_sku,
     normalize_scenario,
     recognize_and_rewrite_intent,
 )
@@ -86,6 +88,7 @@ class SpecAuditState(TypedDict, total=False):
     run_id: str
     runs_root: str
     raw_request: str
+    candidate_skus_hint: List[str]
     memory_hint: str
     rewritten_prompt: str
     intent_provider: str
@@ -357,41 +360,94 @@ def build_specaudit_graph(
         if progress_callback is None:
             return fn()
 
+        t0 = time.monotonic()
+        last_r = ""
+        r_done_emitted = False
+
         def _on_delta(delta: Dict[str, Any]) -> None:
+            nonlocal last_r, r_done_emitted
             r_live = str(delta.get("reasoning_content") or "").strip()
             c_live = str(delta.get("content") or "").strip()
-            if not (r_live or c_live):
+            if r_live:
+                last_r = r_live
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            if r_live and not c_live:
+                _emit_progress(
+                    state,
+                    f"{base_phase}…",
+                    trace_item={
+                        "step_id": step_id,
+                        "round": 0,
+                        "step_type": "reasoning",
+                        "status": "running",
+                        "title": title,
+                        "reasoning_content": r_live,
+                        "tool_name": "",
+                        "tool_args": {},
+                        "code": "",
+                        "command": "",
+                        "stdout": "",
+                        "stderr": "",
+                        "exit_code": None,
+                        "duration_ms": elapsed_ms,
+                        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    },
+                )
                 return
-            phase_msg = base_phase
             if c_live:
                 headings = _HEADING_SCAN_RE.findall(c_live)
-                if headings:
-                    phase_msg = f"正在撰写：{headings[-1]}（已生成 {len(c_live)} 字）…"
-                elif not r_live:
-                    phase_msg = f"{base_phase}（已生成 {len(c_live)} 字）…"
+                phase_msg = f"正在撰写章节：{headings[-1]}…" if headings else f"{base_phase}…"
+                if last_r and not r_done_emitted:
+                    r_done_emitted = True
+                    _emit_progress(
+                        state,
+                        phase_msg,
+                        trace_item={
+                            "step_id": step_id,
+                            "round": 0,
+                            "step_type": "reasoning",
+                            "status": "success",
+                            "title": title,
+                            "reasoning_content": last_r,
+                            "tool_name": "",
+                            "tool_args": {},
+                            "code": "",
+                            "command": "",
+                            "stdout": "",
+                            "stderr": "",
+                            "exit_code": 0,
+                            "duration_ms": elapsed_ms,
+                            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        },
+                    )
+                else:
+                    _emit_progress(state, phase_msg)
+
+        with llm_stream_context(_on_delta):
+            result = fn()
+        if last_r:
             _emit_progress(
                 state,
-                phase_msg,
+                f"{base_phase}…",
                 trace_item={
                     "step_id": step_id,
                     "round": 0,
                     "step_type": "reasoning",
+                    "status": "success",
                     "title": title,
-                    "reasoning_content": r_live or "正在组织结构化内容…",
+                    "reasoning_content": last_r,
                     "tool_name": "",
                     "tool_args": {},
                     "code": "",
                     "command": "",
-                    "stdout": f"正在输出内容（已生成 {len(c_live)} 字符）…" if c_live else "",
+                    "stdout": "",
                     "stderr": "",
                     "exit_code": 0,
-                    "duration_ms": 0,
+                    "duration_ms": int((time.monotonic() - t0) * 1000),
                     "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 },
             )
-
-        with llm_stream_context(_on_delta):
-            return fn()
+        return result
 
     def _get_env_and_db(state: SpecAuditState) -> Tuple[LocalIsolatedEnv, RunDatabase]:
         return _resolve_env(state, env_factory=env_factory)
@@ -414,6 +470,10 @@ def build_specaudit_graph(
             sku = str(t.get("sku_name") or "").strip()
             if sku and sku not in hint_skus:
                 hint_skus.append(sku)
+        for h in state.get("candidate_skus_hint") or []:
+            hs = str(h or "").strip()
+            if hs and hs not in hint_skus:
+                hint_skus.append(hs)
 
         rewritten_prompt = str(state.get("rewritten_prompt") or "").strip()
         intent_provider = str(state.get("intent_provider") or "explicit_brief")
@@ -464,10 +524,20 @@ def build_specaudit_graph(
                 )
 
             for _clarify_round in range(5):
+                resolved_sc = brief_dict.get("scenario") or intent_res.scenario
+                if resolved_sc == "new_product_pitch" and not (brief_dict.get("our_product") or intent_res.our_product):
+                    intent_res.our_product = f"{intent_res.target_market or '目标价位段'}待定义新品"
+                    intent_res.clarification_questions = [
+                        q for q in intent_res.clarification_questions if q.field != "our_product"
+                    ]
+                    if not intent_res.clarification_questions and (
+                        brief_dict.get("core_decision") or intent_res.core_decision
+                    ):
+                        intent_res.needs_clarification = False
+
                 still_missing: List[str] = []
                 if not (brief_dict.get("our_product") or intent_res.our_product):
                     still_missing.append("our_product")
-                resolved_sc = brief_dict.get("scenario") or intent_res.scenario
                 if resolved_sc not in _VALID_SCENARIOS:
                     still_missing.append("scenario")
                 if not (brief_dict.get("core_decision") or intent_res.core_decision):
@@ -581,7 +651,27 @@ def build_specaudit_graph(
                 brief.scenario, seen_skus, brief.our_product
             )
         else:
-            candidate_names = [brief.our_product, *hint_skus] if brief.our_product else list(hint_skus)
+            ctx_str = f"{raw_request} {brief.core_decision}"
+            real_hints = [
+                s
+                for s in hint_skus
+                if not is_hypothetical_concept_sku(
+                    s,
+                    scenario=brief.scenario,
+                    our_product=brief.our_product,
+                    context_text=ctx_str,
+                )
+            ]
+            our_is_concept = is_hypothetical_concept_sku(
+                brief.our_product,
+                scenario=brief.scenario,
+                our_product=brief.our_product,
+                context_text=ctx_str,
+            )
+            if our_is_concept and real_hints:
+                candidate_names = list(real_hints)
+            else:
+                candidate_names = [brief.our_product, *hint_skus] if brief.our_product else list(hint_skus)
             for sku in candidate_names:
                 if sku not in seen_skus:
                     seen_skus.append(sku)
@@ -649,6 +739,8 @@ def build_specaudit_graph(
             {
                 "type": "plan_approval",
                 "plan_version": plan.plan_version,
+                "scenario": str((state.get("brief") or {}).get("scenario") or "feature_launch"),
+                "brief": dict(state.get("brief") or {}),
                 "plan": plan.model_dump(),
                 "rewritten_prompt": state.get("rewritten_prompt", ""),
                 "message": "请确认研究计划，或返回 modifications 修改竞品 SKU 与子问题维度。",
@@ -753,44 +845,139 @@ def build_specaudit_graph(
         targets = list(state.get("source_targets", []))
         trace: List[Dict[str, Any]] = list(state.get("agent_trace") or [])
         missing_required_items: List[Dict[str, str]] = []
+        updated_brief_override: Optional[Dict[str, Any]] = None
 
         if bool(state.get("strict_llm")) and llm_impl.active_provider is not None and not targets:
             brief_obj = ResearchBrief.model_validate(state["brief"])
             plan_obj = ResearchPlan.model_validate(state["plan"])
-            auto_agent = AutonomousResearchAgent(
-                llm_client=llm_impl,
-                searcher=searcher_impl,
-                fetcher=fetcher,
-                progress_callback=(
-                    (lambda ev: _emit_progress(state, str(ev.get("phase_text") or ""), **ev))
-                    if progress_callback is not None
-                    else None
-                ),
-            )
             max_rounds = min(3, max(1, int(state.get("max_supplementation_rounds") or 3)))
-            res_auto = auto_agent.run(
-                brief=brief_obj,
-                plan=plan_obj,
-                env=env,
-                db=db,
-                max_rounds=max_rounds,
-                strict_llm=True,
+            prior_auto = db.get_node_execution("collector_research_done", plan_version)
+            if prior_auto is not None:
+                rounds_used = int(prior_auto.get("rounds_used") or 1)
+                missing_required_items = list(prior_auto.get("missing_required_items") or [])
+                collected_specs_map: Dict[str, Any] = dict(prior_auto.get("collected_specs") or {})
+                trace = list(prior_auto.get("agent_trace") or trace)
+            else:
+                def _forward_research_progress(ev: Dict[str, Any]) -> None:
+                    extra = {k: v for k, v in ev.items() if k != "phase_text"}
+                    _emit_progress(state, str(ev.get("phase_text") or ""), **extra)
+
+                auto_agent = AutonomousResearchAgent(
+                    llm_client=llm_impl,
+                    searcher=searcher_impl,
+                    fetcher=fetcher,
+                    progress_callback=(
+                        _forward_research_progress if progress_callback is not None else None
+                    ),
+                )
+                res_auto = auto_agent.run(
+                    brief=brief_obj,
+                    plan=plan_obj,
+                    env=env,
+                    db=db,
+                    max_rounds=max_rounds,
+                    strict_llm=True,
+                )
+                rounds_used = res_auto.rounds_used
+                trace.extend(res_auto.agent_trace)
+                missing_required_items = list(res_auto.missing_required_items)
+                collected_specs_map = dict(res_auto.collected_specs)
+
+            missing_required_items = [
+                m
+                for m in missing_required_items
+                if not is_hypothetical_concept_sku(
+                    str(m.get("sku_name") or ""),
+                    scenario=brief_obj.scenario,
+                    our_product=brief_obj.our_product,
+                    context_text=brief_obj.core_decision,
+                )
+            ]
+
+            real_plan_skus = [
+                str(s.get("sku_name") or "").strip()
+                for s in plan_obj.candidate_skus
+                if str(s.get("sku_name") or "").strip()
+                and not is_hypothetical_concept_sku(
+                    str(s.get("sku_name") or "").strip(),
+                    scenario=brief_obj.scenario,
+                    our_product=brief_obj.our_product,
+                    context_text=brief_obj.core_decision,
+                )
+            ]
+            skus_with_any_spec = sum(1 for s in real_plan_skus if len(db.get_specs(s)) >= 1)
+            skus_with_core_specs = sum(1 for s in real_plan_skus if len(db.get_specs(s)) >= 3)
+            usable_ev_cnt = sum(
+                1
+                for rec in db.list_evidence(exclude_internal=False)
+                if rec.capture_status != "failed" and _first_nonempty_line(env, rec) is not None
             )
-            trace.extend(res_auto.agent_trace)
-            missing_required_items = list(res_auto.missing_required_items)
+            auto_proceed = bool(missing_required_items) and usable_ev_cnt > 0 and (
+                (
+                    brief_obj.scenario == "new_product_pitch"
+                    and skus_with_any_spec >= min(2, max(1, len(real_plan_skus)))
+                )
+                or (
+                    len(real_plan_skus) >= 3
+                    and skus_with_core_specs >= max(2, (len(real_plan_skus) + 1) // 2)
+                )
+            )
+            if auto_proceed:
+                skipped_cnt = len(missing_required_items)
+                for item in missing_required_items:
+                    gap_records.append(
+                        {
+                            "code": "exploratory_auto_skip_missing",
+                            "sensitivity": "public",
+                            "internal_message": f"{item.get('sku_name')} 未公开披露 {item.get('label')}，系统已自动基于其余已集齐竞品样本继续分析。",
+                            "public_message": f"{item.get('sku_name')} 公开信源暂未披露 {item.get('label')}，已基于其余已集齐样本继续推导与评估。",
+                        }
+                    )
+                auto_trace: Dict[str, Any] = {
+                    "step_id": f"auto_skip_missing_{plan_version}",
+                    "round": rounds_used,
+                    "step_type": "finish_research",
+                    "status": "success",
+                    "title": "已集齐主力竞品核心数据，自动跳过个别未披露字段生成报告",
+                    "reasoning_content": "",
+                    "tool_name": "finish_research",
+                    "tool_args": {"skipped_count": skipped_cnt},
+                    "code": "",
+                    "command": "$ proceed_with_collected_sample --auto",
+                    "terminal_log": f"已集齐主要对标机型规格与口碑样本，自动跳过 {skipped_cnt} 项未披露/次要字段，直接进入量化核算与撰写。",
+                    "stdout": f"已跳过 {skipped_cnt} 项未披露字段",
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                trace.append(auto_trace)
+                _emit_progress(state, str(auto_trace["title"]), trace_item=auto_trace)
+                missing_required_items = []
+            elif missing_required_items and prior_auto is None:
+                db.record_node_execution(
+                    "collector_research_done",
+                    plan_version,
+                    {
+                        "rounds_used": rounds_used,
+                        "missing_required_items": missing_required_items,
+                        "collected_specs": collected_specs_map,
+                        "agent_trace": trace,
+                    },
+                )
 
             if missing_required_items:
                 resolution = interrupt(
                     {
                         "type": "missing_data_resolution",
                         "run_id": state["run_id"],
-                        "rounds_used": res_auto.rounds_used,
+                        "rounds_used": rounds_used,
                         "max_rounds": max_rounds,
                         "plan": plan_obj.model_dump(),
                         "missing_items": missing_required_items,
-                        "collected_specs": res_auto.collected_specs,
+                        "collected_specs": collected_specs_map,
                         "agent_trace": trace,
-                        "message": f"已完成 {res_auto.rounds_used}/{max_rounds} 轮自主检索与代码核验，仍有 {len(missing_required_items)} 项关键参数未集齐。请选择手动补足、仅用已有数据生成，或终止任务。",
+                        "message": f"已完成 {rounds_used}/{max_rounds} 轮自主检索与代码核验，仍有 {len(missing_required_items)} 项关键参数未集齐。请选择手动补足、仅用已有数据生成，或终止任务。",
                     }
                 )
                 act = str(resolution.get("action") or "abort") if isinstance(resolution, dict) else "abort"
@@ -857,14 +1044,17 @@ def build_specaudit_graph(
                     missing_required_items = []
                     trace.append(
                         {
-                            "round": res_auto.rounds_used,
+                            "step_id": f"manual_sup_{plan_version}",
+                            "round": rounds_used,
                             "step_type": "manual_supplement",
+                            "status": "success",
                             "title": f"人工补足核心数据 · {saved_manual} 项",
                             "reasoning_content": "",
                             "tool_name": "manual_supplement",
                             "tool_args": resolution,
                             "code": "",
-                            "command": "",
+                            "command": f"$ manual_supplement --items {saved_manual}",
+                            "terminal_log": "\n".join(lines),
                             "stdout": "\n".join(lines),
                             "stderr": "",
                             "exit_code": 0,
@@ -873,6 +1063,8 @@ def build_specaudit_graph(
                         }
                     )
                 elif act == "proceed_partial":
+                    if isinstance(resolution.get("updated_brief"), dict):
+                        updated_brief_override = dict(resolution["updated_brief"])
                     for item in missing_required_items:
                         gap_records.append(
                             {
@@ -884,14 +1076,17 @@ def build_specaudit_graph(
                         )
                     trace.append(
                         {
-                            "round": res_auto.rounds_used,
+                            "step_id": f"manual_choice_{plan_version}",
+                            "round": rounds_used,
                             "step_type": "manual_choice",
+                            "status": "success",
                             "title": "用户选择：仅基于已集齐数据生成报告",
                             "reasoning_content": "",
                             "tool_name": "",
                             "tool_args": {},
                             "code": "",
-                            "command": "",
+                            "command": "$ proceed_partial --skip-missing",
+                            "terminal_log": f"已跳过 {len(missing_required_items)} 项未获权威披露的参数，继续合成报告。",
                             "stdout": f"已跳过 {len(missing_required_items)} 项未获权威披露的参数，继续合成报告。",
                             "stderr": "",
                             "exit_code": 0,
@@ -935,7 +1130,28 @@ def build_specaudit_graph(
             for rec, parsed_specs, orig_target in batch_results:
                 evidence_ids.append(rec.evidence_id)
                 first_line = _first_nonempty_line(env, rec)
-                if rec.capture_status == "failed" or first_line is None:
+                target_failed = rec.capture_status == "failed" or first_line is None
+                target_trace = {
+                    "step_id": f"collect_target_{rec.evidence_id}",
+                    "round": 1,
+                    "step_type": "fetch_url",
+                    "status": "error" if target_failed else "success",
+                    "title": f"抓取信源 · {rec.sku_name} ({rec.evidence_id})",
+                    "reasoning_content": "",
+                    "tool_name": "fetch_url",
+                    "tool_args": {"url": rec.original_url, "sku_name": rec.sku_name, "source_type": rec.source_type},
+                    "code": "",
+                    "command": f'$ fetch "{rec.original_url}" -> {rec.snapshot_html_path}',
+                    "terminal_log": f"[{'FAILED' if target_failed else 'OK'}] {rec.sku_name} · {rec.source_type}",
+                    "stdout": f"[{'FAILED' if target_failed else 'OK'}] {rec.sku_name} · {rec.source_type}",
+                    "stderr": "采集失败或正文为空" if target_failed else "",
+                    "exit_code": 1 if target_failed else 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                trace.append(target_trace)
+                _emit_progress(state, f"已抓取信源：{rec.sku_name} ({rec.evidence_id})", trace_item=target_trace)
+                if target_failed:
                     is_public = rec.sensitivity in ("public", "licensed")
                     gap_records.append(
                         {
@@ -990,7 +1206,28 @@ def build_specaudit_graph(
                 evidence_ids.append(rec.evidence_id)
 
                 first_line = _first_nonempty_line(env, rec)
-                if rec.capture_status == "failed" or first_line is None:
+                target_failed = rec.capture_status == "failed" or first_line is None
+                target_trace = {
+                    "step_id": f"collect_target_{rec.evidence_id}",
+                    "round": 1,
+                    "step_type": "fetch_url",
+                    "status": "error" if target_failed else "success",
+                    "title": f"抓取信源 · {rec.sku_name} ({rec.evidence_id})",
+                    "reasoning_content": "",
+                    "tool_name": "fetch_url",
+                    "tool_args": {"url": rec.original_url, "sku_name": rec.sku_name, "source_type": rec.source_type},
+                    "code": "",
+                    "command": f'$ fetch "{rec.original_url}" -> {rec.snapshot_html_path}',
+                    "terminal_log": f"[{'FAILED' if target_failed else 'OK'}] {rec.sku_name} · {rec.source_type}",
+                    "stdout": f"[{'FAILED' if target_failed else 'OK'}] {rec.sku_name} · {rec.source_type}",
+                    "stderr": "采集失败或正文为空" if target_failed else "",
+                    "exit_code": 1 if target_failed else 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                trace.append(target_trace)
+                _emit_progress(state, f"已抓取信源：{rec.sku_name} ({rec.evidence_id})", trace_item=target_trace)
+                if target_failed:
                     if rec.capture_status != "failed":
                         rec.capture_status = "failed"
                         db.save_evidence(rec)
@@ -1062,7 +1299,7 @@ def build_specaudit_graph(
             report_status = "complete"
 
         gaps = build_export_gaps(gap_records, "internal_review")
-        payload = {
+        payload: Dict[str, Any] = {
             "evidence_ids": evidence_ids,
             "usable_evidence_ids": usable_evidence_ids,
             "report_status": report_status,
@@ -1072,6 +1309,8 @@ def build_specaudit_graph(
             "agent_trace": trace,
             "missing_required_items": missing_required_items,
         }
+        if updated_brief_override is not None:
+            payload["brief"] = updated_brief_override
         db.record_node_execution("collector", plan_version, payload)
         return payload
 
@@ -1099,6 +1338,7 @@ def build_specaudit_graph(
                 "plan_change_log": prior.get(
                     "plan_change_log", list(state.get("plan_change_log") or [])
                 ),
+                "agent_trace": prior.get("agent_trace", list(state.get("agent_trace") or [])),
             }
 
         comparable = state.get(
@@ -1106,6 +1346,7 @@ def build_specaudit_graph(
             {"region": "CN", "channel": "official_store", "price_type": "launch", "date": "2026-11-01"},
         )
         active_skus = [s["sku_name"] for s in plan.candidate_skus]
+        trace: List[Dict[str, Any]] = list(state.get("agent_trace") or [])
         _emit_progress(state, "正在核对规格口径并计算价格、续航与口碑分布…")
         sub_ids = {q["id"] for q in plan.sub_questions}
         worksheet_ids: List[str] = []
@@ -1266,18 +1507,66 @@ def build_specaudit_graph(
                     runner = SandboxRunnerSubagent(env)
                     p0 = priced_skus[0]["price_cny"]
                     p1 = priced_skus[1]["price_cny"]
+                    price_script = (
+                        f"import json\n"
+                        f"diff = {p1} - {p0}\n"
+                        f"assert diff == {ws_price.result}\n"
+                        f"print(json.dumps({{'diff': diff}}))\n"
+                    )
+                    price_step_id = f"calc_price_v{plan_version}"
+                    price_t0 = time.monotonic()
+                    _emit_progress(
+                        state,
+                        "正在沙箱执行同版本首发价差校验脚本…",
+                        trace_item={
+                            "step_id": price_step_id,
+                            "round": 0,
+                            "step_type": "python",
+                            "status": "running",
+                            "title": "沙箱代码核算 · 同版本首发价差校验",
+                            "reasoning_content": "",
+                            "tool_name": "run_python",
+                            "tool_args": {},
+                            "code": price_script,
+                            "command": f"$ python3 worksheets/verify_price_v{plan_version}.py",
+                            "terminal_log": "正在隔离沙箱中运行价差校验脚本…",
+                            "stdout": "",
+                            "stderr": "",
+                            "exit_code": None,
+                            "duration_ms": 0,
+                            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        },
+                    )
+                    def _make_price_script(_a: Any, _t: Any, _m: Any, _s: str = price_script) -> str:
+                        return _s
+
                     res = runner.run_task(
                         f"verify_price_v{plan_version}",
-                        lambda _a, _t, _m: (
-                            f"import json\n"
-                            f"diff = {p1} - {p0}\n"
-                            f"assert diff == {ws_price.result}\n"
-                            f"print(json.dumps({{'diff': diff}}))\n"
-                        ),
+                        _make_price_script,
                     )
                     if res.succeeded:
                         ws_price.script_source = res.final_script
                         ws_price.script_exit_code = res.exit_code
+                    price_trace = {
+                        "step_id": price_step_id,
+                        "round": 0,
+                        "step_type": "python",
+                        "status": "success" if res.succeeded else "error",
+                        "title": "沙箱代码核算 · 同版本首发价差校验",
+                        "reasoning_content": "",
+                        "tool_name": "run_python",
+                        "tool_args": {},
+                        "code": res.final_script or price_script,
+                        "command": f"$ python3 worksheets/verify_price_v{plan_version}.py",
+                        "terminal_log": res.stdout or ws_price.canonical_statement,
+                        "stdout": res.stdout or ws_price.canonical_statement,
+                        "stderr": res.error_summary or "",
+                        "exit_code": res.exit_code if res.exit_code is not None else (0 if res.succeeded else 1),
+                        "duration_ms": int((time.monotonic() - price_t0) * 1000),
+                        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                    trace.append(price_trace)
+                    _emit_progress(state, "已完成同版本首发价差沙箱核算", trace_item=price_trace)
                 db.save_worksheet(ws_price)
                 worksheet_ids.append(ws_price.worksheet_id)
 
@@ -1301,6 +1590,26 @@ def build_specaudit_graph(
             )
             db.save_worksheet(ws_ltpo)
             worksheet_ids.append(ws_ltpo.worksheet_id)
+            ltpo_trace = {
+                "step_id": f"calc_{ws_ltpo.worksheet_id}_v{plan_version}",
+                "round": 0,
+                "step_type": "worksheet_calc",
+                "status": "success",
+                "title": f"量化指标计算 · {ws_ltpo.worksheet_id}",
+                "reasoning_content": "",
+                "tool_name": "calculator",
+                "tool_args": {},
+                "code": "",
+                "command": f"$ compute {ws_ltpo.metric_name} -> {ws_ltpo.formula}",
+                "terminal_log": ws_ltpo.canonical_statement,
+                "stdout": ws_ltpo.canonical_statement,
+                "stderr": "",
+                "exit_code": 0,
+                "duration_ms": 0,
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            trace.append(ltpo_trace)
+            _emit_progress(state, "已完成 120Hz LTPO 普及度指标计算", trace_item=ltpo_trace)
 
         # 2b. Battery gradient span for new_product_pitch & post_launch_review scenarios.
         if "sq_battery_gradient" in sub_ids and active_skus and state.get("usable_evidence_ids"):
@@ -1323,6 +1632,26 @@ def build_specaudit_graph(
                 )
                 db.save_worksheet(ws_bat)
                 worksheet_ids.append(ws_bat.worksheet_id)
+                bat_trace = {
+                    "step_id": f"calc_{ws_bat.worksheet_id}_v{plan_version}",
+                    "round": 0,
+                    "step_type": "worksheet_calc",
+                    "status": "success",
+                    "title": f"量化指标计算 · {ws_bat.worksheet_id}",
+                    "reasoning_content": "",
+                    "tool_name": "calculator",
+                    "tool_args": {},
+                    "code": "",
+                    "command": f"$ compute {ws_bat.metric_name} -> {ws_bat.formula}",
+                    "terminal_log": ws_bat.canonical_statement,
+                    "stdout": ws_bat.canonical_statement,
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                trace.append(bat_trace)
+                _emit_progress(state, "已完成电池容量梯度指标计算", trace_item=bat_trace)
 
         # 3. VOC denominator & mention-rate worksheet (unified scope drives BOTH filter and labels).
         if "sq_gap" in sub_ids and voc_index.chunks:
@@ -1362,6 +1691,26 @@ def build_specaudit_graph(
                 )
                 db.save_worksheet(ws_voc)
                 worksheet_ids.append(ws_voc.worksheet_id)
+                voc_trace = {
+                    "step_id": f"calc_{ws_voc.worksheet_id}_v{plan_version}",
+                    "round": 0,
+                    "step_type": "worksheet_calc",
+                    "status": "success",
+                    "title": f"量化指标计算 · {ws_voc.worksheet_id}",
+                    "reasoning_content": "",
+                    "tool_name": "calculator",
+                    "tool_args": {},
+                    "code": "",
+                    "command": f"$ compute {ws_voc.metric_name} -> {ws_voc.formula}",
+                    "terminal_log": ws_voc.canonical_statement,
+                    "stdout": ws_voc.canonical_statement,
+                    "stderr": "",
+                    "exit_code": 0,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                trace.append(voc_trace)
+                _emit_progress(state, "已完成用户口碑分母与提及率核算", trace_item=voc_trace)
 
         # Intermediate Python contract gate: verify all saved worksheets have canonical_statement.
         for wid in worksheet_ids:
@@ -1378,6 +1727,7 @@ def build_specaudit_graph(
             "discovered_clues": discovered_clues,
             "scope_expansion_requests": scope_requests,
             "plan_change_log": plan_change_log,
+            "agent_trace": trace,
         }
         db.record_node_execution("analyst", plan_version, payload)
         return payload
@@ -1464,6 +1814,31 @@ def build_specaudit_graph(
         _emit_progress(state, "正在逐条核验结论与真实来源原文的一致性…")
         env, db = _get_env_and_db(state)
         plan = ResearchPlan.model_validate(state["plan"])
+        trace: List[Dict[str, Any]] = list(state.get("agent_trace") or [])
+        verify_step_id = f"verify_claims_v{state.get('plan_version', 1)}_{len(trace)}"
+        verify_t0 = time.monotonic()
+        _emit_progress(
+            state,
+            "正在逐条核验结论与真实来源原文的一致性…",
+            trace_item={
+                "step_id": verify_step_id,
+                "round": 0,
+                "step_type": "shell",
+                "status": "running",
+                "title": "独立核验 · 结论原文与数值一致性校验",
+                "reasoning_content": "",
+                "tool_name": "verifier",
+                "tool_args": {},
+                "code": "",
+                "command": "$ verify_claims --exact-quote --sandbox-recompute",
+                "terminal_log": "正在比对结论引文片段、数据底稿数值一致性及上下文反例…",
+                "stdout": "",
+                "stderr": "",
+                "exit_code": None,
+                "duration_ms": 0,
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+        )
         comparable = state.get(
             "comparable_conditions",
             {"region": "CN", "channel": "official_store", "price_type": "launch", "date": "2026-11-01"},
@@ -1476,10 +1851,11 @@ def build_specaudit_graph(
         )
         voc_index = LocalHybridVocIndex(env) if enable_l2 else None
 
+        all_claims = db.list_claims()
         failed_ids: List[str] = []
         verdicts_out: List[Dict[str, Any]] = []
 
-        for claim in db.list_claims():
+        for claim in all_claims:
             # Stage 1: Deterministic Python checks (L2 Auditor is NEVER invoked if L1 fails).
             checked = verify_claim_level1(claim, db, env)
             v = checked.verification
@@ -1541,7 +1917,30 @@ def build_specaudit_graph(
 
             db.save_claim(checked)
 
-        return {"failed_claim_ids": failed_ids, "auditor_verdicts": verdicts_out}
+        total_claims = len(all_claims)
+        passed_claims = max(0, total_claims - len(failed_ids))
+        verify_summary = f"共核验 {total_claims} 条结论：通过 {passed_claims} 条，打回重写 {len(failed_ids)} 条"
+        verify_trace = {
+            "step_id": verify_step_id,
+            "round": 0,
+            "step_type": "shell",
+            "status": "success",
+            "title": "独立核验 · 结论原文与数值一致性校验",
+            "reasoning_content": "",
+            "tool_name": "verifier",
+            "tool_args": {},
+            "code": "",
+            "command": "$ verify_claims --exact-quote --sandbox-recompute",
+            "terminal_log": verify_summary,
+            "stdout": verify_summary,
+            "stderr": "",
+            "exit_code": 0,
+            "duration_ms": int((time.monotonic() - verify_t0) * 1000),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        trace.append(verify_trace)
+        _emit_progress(state, verify_summary, trace_item=verify_trace)
+        return {"failed_claim_ids": failed_ids, "auditor_verdicts": verdicts_out, "agent_trace": trace}
 
     def route_after_verifier(state: SpecAuditState) -> str:
         """Route failed claims back to synthesizer while rewrite_count < cap; else exporter."""
@@ -1665,6 +2064,34 @@ def build_specaudit_graph(
             "agent_trace": trace_list,
         }
         if enable_html_workbench:
+            export_step_id = f"export_bundle_v{report_version}"
+            export_cmd = (
+                f"$ export_bundle --docx exports/draft_report_v{report_version}.docx "
+                f"--xlsx exports/draft_worksheets_v{report_version}.xlsx"
+            )
+            export_t0 = time.monotonic()
+            _emit_progress(
+                state,
+                "正在打包生成 Word 报告、Excel 底稿与完整报告页…",
+                trace_item={
+                    "step_id": export_step_id,
+                    "round": 0,
+                    "step_type": "shell",
+                    "status": "running",
+                    "title": "文档打包 · 生成 Word 报告与 Excel 底稿",
+                    "reasoning_content": "",
+                    "tool_name": "exporter",
+                    "tool_args": {},
+                    "code": "",
+                    "command": export_cmd,
+                    "terminal_log": "正在渲染纯净版 Word (.docx)、Excel 核算底稿 (.xlsx) 与报告页 HTML…",
+                    "stdout": "",
+                    "stderr": "",
+                    "exit_code": None,
+                    "duration_ms": 0,
+                    "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                },
+            )
             draft_xlsx = export_worksheets_xlsx(
                 env,
                 db,
@@ -1711,9 +2138,33 @@ def build_specaudit_graph(
                 docx_path=draft_docx,
                 only_publishable=False,
             )
+            export_msg = "已生成纯净版 Word 报告 (.docx)、Excel 底稿 (.xlsx) 与完整报告页"
+            export_trace = {
+                "step_id": export_step_id,
+                "round": 0,
+                "step_type": "shell",
+                "status": "success",
+                "title": "文档打包 · 生成 Word 报告与 Excel 底稿",
+                "reasoning_content": "",
+                "tool_name": "exporter",
+                "tool_args": {},
+                "code": "",
+                "command": export_cmd,
+                "terminal_log": export_msg,
+                "stdout": export_msg,
+                "stderr": "",
+                "exit_code": 0,
+                "duration_ms": int((time.monotonic() - export_t0) * 1000),
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            trace_list.append(export_trace)
+            report_sections["agent_trace"] = trace_list
+            env.write_text("exports/agent_trace.json", json.dumps(trace_list, ensure_ascii=False, indent=2))
+            _emit_progress(state, export_msg, trace_item=export_trace)
             out["draft_xlsx_path"] = str(draft_xlsx)
             out["draft_docx_path"] = str(draft_docx)
             out["draft_workbench_path"] = str(wb_path)
+            out["agent_trace"] = trace_list
         return out
 
     def human_review_node(state: SpecAuditState) -> Dict[str, Any]:

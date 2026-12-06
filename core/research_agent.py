@@ -17,6 +17,7 @@ import httpx
 from core.collector import ingest_html_snapshot
 from core.db import RunDatabase
 from core.env import LocalIsolatedEnv
+from core.intent import is_hypothetical_concept_sku
 from core.llm import LLMUnavailableError, StructuredLLMClient, llm_stream_context
 from core.schemas import ResearchBrief, ResearchPlan
 from core.search import AuthoritativeSourceSearcher, extract_domain
@@ -289,7 +290,18 @@ class AutonomousResearchAgent:
         if self.llm_client.active_provider is None:
             raise LLMUnavailableError("未配置可用大模型 API Key，无法运行自主检索与代码核验 Agent。")
 
-        skus = [str(s.get("sku_name") or "").strip() for s in plan.candidate_skus if str(s.get("sku_name") or "").strip()]
+        all_skus = [str(s.get("sku_name") or "").strip() for s in plan.candidate_skus if str(s.get("sku_name") or "").strip()]
+        filtered_skus = [
+            s
+            for s in all_skus
+            if not is_hypothetical_concept_sku(
+                s,
+                scenario=brief.scenario,
+                our_product=brief.our_product,
+                context_text=f"{brief.our_product} {brief.core_decision}",
+            )
+        ]
+        skus = filtered_skus if filtered_skus else all_skus
         sub_qs = list(plan.sub_questions or [])
         existing_ev = db.list_evidence(exclude_internal=False)
         ev_counter = len(existing_ev)
@@ -298,6 +310,42 @@ class AutonomousResearchAgent:
         finished_payload: Optional[Dict[str, Any]] = None
         script_seq = 0
 
+        existing_specs_digest = {
+            s: {k: v.get("value") for k, v in db.get_specs(s).items() if v.get("value") is not None}
+            for s in skus
+        }
+        existing_nonempty = {s: d for s, d in existing_specs_digest.items() if d}
+        if skus and existing_ev and not self._compute_missing_specs(db, skus):
+            cache_trace: Dict[str, Any] = {
+                "step_id": "reuse_cached_specs",
+                "round": 1,
+                "step_type": "finish_research",
+                "status": "success",
+                "title": "复用当前会话已采集的竞品规格与证据库",
+                "reasoning_content": "",
+                "tool_name": "finish_research",
+                "tool_args": {"reused_skus": skus, "evidence_count": len(existing_ev)},
+                "code": "",
+                "command": "$ check_db_cache --hit",
+                "terminal_log": f"当前会话数据库已包含 {len(skus)} 款对标机型的完整核心参数与 {len(existing_ev)} 份网页快照，无需重复联网搜索。",
+                "stdout": "cache_hit",
+                "stderr": "",
+                "exit_code": 0,
+                "duration_ms": 0,
+                "timestamp": _now_iso(),
+            }
+            trace.append(cache_trace)
+            self._emit_progress(str(cache_trace["title"]), trace_item=cache_trace)
+            env.write_text("exports/agent_trace.json", json.dumps(trace, ensure_ascii=False, indent=2))
+            return AutonomousResearchResult(
+                rounds_used=1,
+                is_complete=True,
+                summary="已复用当前会话完整竞品数据。",
+                missing_required_items=[],
+                agent_trace=trace,
+                collected_specs={s: db.get_specs(s) for s in skus},
+            )
+
         system_prompt = (
             "你是 VeriSpec 自主竞品调研与数据工程专家。你拥有运行在隔离沙箱内的全套检索、网页抓取、Python 编程和 CLI 终端工具权限。\n"
             "【工作原则】\n"
@@ -305,16 +353,34 @@ class AutonomousResearchAgent:
             "2. 对不同机型要灵活切换检索角度：official_spec 查官网/中关村在线首发价与基础规格；lab_test 查极客湾/IT之家/驱动之家续航实测与拆解（例如苹果官网不写 mAh 时，专门搜索 iPhone 16 拆解 电池容量 mAh）；ecommerce_review 与 community_post 查酷安、知乎、什么值得买、京东用户的真实好评与差评吐槽。\n"
             "3. 轮次配额上限：共允许 3 轮研究闭环，每轮每款机型最多允许调用 3 次搜索词（例如 3 款机型每轮合计最多 9 次）。请勿对同一款机型重复无效检索，搜到入口 URL 后优先用 `fetch_url` 抓取完整正文并用 `run_python`/`run_shell` 提取参数与口碑。\n"
             "4. 所有抓取正文均保存于 `plaintext/*.txt` 与 `snapshots/*.html`。找到明确出处并经核实的参数，立即调用 `save_specs` 入库（附真实 `evidence_id`），绝不编造未在快照中出现的数字。\n"
-            "5. 核心机型关键规格与用户真实口碑集齐，或确认公开信源确实未披露后，调用 `finish_research` 结束。"
+            "5. 核心机型关键规格与用户真实口碑集齐，或确认公开信源确实未披露后，调用 `finish_research` 结束。\n"
+            "6. 【思维链语言规范】所有内部思考与推演过程（reasoning_content / thinking）必须全程使用自然流畅的简体中文，严禁使用英文思考。"
+        )
+        our_is_concept = is_hypothetical_concept_sku(
+            brief.our_product,
+            scenario=brief.scenario,
+            our_product=brief.our_product,
+            context_text=brief.core_decision,
+        )
+        anchor_line = (
+            f"- 待定义目标新品: {brief.our_product}（尚未定参的拟立项新机，请勿联网搜索该名称，也无需录入其规格；仅检索下方已上市对标竞品以供后续反推新品参数）"
+            if our_is_concept
+            else f"- 我方锚点机型: {brief.our_product}"
+        )
+        cached_block = (
+            f"\n【当前会话已入库参数（已核实字段无需重复搜索，仅补齐缺失字段与用户口碑即可）】\n{json.dumps(existing_nonempty, ensure_ascii=False, indent=2)}\n"
+            if existing_nonempty
+            else ""
         )
         user_prompt = (
             f"【调研简报】\n"
             f"- 业务场景: {brief.scenario}\n"
-            f"- 我方锚点机型: {brief.our_product}\n"
+            f"{anchor_line}\n"
             f"- 全部对比机型: {', '.join(skus)}\n"
             f"- 目标市场与价位段: {brief.target_market}\n"
             f"- 核心决策问题: {brief.core_decision}\n"
-            f"- 确认核查子问题:\n{json.dumps(sub_qs, ensure_ascii=False, indent=2)}\n\n"
+            f"- 确认核查子问题:\n{json.dumps(sub_qs, ensure_ascii=False, indent=2)}\n"
+            f"{cached_block}\n"
             "必须尽可能集齐每款对比机型的核心参数：`price_cny`（同口径官方首发价 CNY）、`ram_gb`、`storage_gb`、`display_refresh_hz`、`supports_ltpo`、`battery_mah`、`charging_w`，以及真实用户评价口碑（发热、续航、屏幕护眼、槽点反馈）。\n"
             f"现在开始第 1 轮自主检索与核验（每款机型本轮上限 3 次检索，共 {max(1, len(skus)) * 3} 次检索额度）。"
         )
@@ -343,29 +409,37 @@ class AutonomousResearchAgent:
                 t0: float = t0,
             ) -> None:
                 r_live = str(delta.get("reasoning_content") or "").strip()
-                c_live = str(delta.get("content") or "").strip()
-                if not (r_live or c_live):
-                    return
-                live_entry = {
-                    "step_id": cot_step_id,
-                    "round": logical_round,
-                    "step_type": "reasoning",
-                    "title": f"第 {logical_round} 轮 · 模型思考与决策",
-                    "reasoning_content": r_live or c_live,
-                    "tool_name": "",
-                    "tool_args": {},
-                    "code": "",
-                    "command": "",
-                    "stdout": c_live if r_live and c_live else "",
-                    "stderr": "",
-                    "exit_code": 0,
-                    "duration_ms": int((time.monotonic() - t0) * 1000),
-                    "timestamp": _now_iso(),
-                }
-                self._emit_progress(
-                    f"第 {logical_round}/{capped_rounds} 轮 · AI 正在推演检索与核验方案…",
-                    trace_item=live_entry,
-                )
+                t_names = [str(n).strip() for n in (delta.get("tool_names") or []) if str(n).strip()]
+                if r_live:
+                    live_entry = {
+                        "step_id": cot_step_id,
+                        "round": logical_round,
+                        "step_type": "reasoning",
+                        "status": "running",
+                        "title": f"第 {logical_round} 轮 · 思考与检索决策",
+                        "reasoning_content": r_live,
+                        "tool_name": "",
+                        "tool_args": {},
+                        "code": "",
+                        "command": "",
+                        "stdout": "",
+                        "stderr": "",
+                        "exit_code": None,
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "timestamp": _now_iso(),
+                    }
+                    self._emit_progress(
+                        (
+                            f"第 {logical_round}/{capped_rounds} 轮 · 正在准备执行 {', '.join(t_names)}…"
+                            if t_names
+                            else f"第 {logical_round}/{capped_rounds} 轮 · AI 正在思考检索策略…"
+                        ),
+                        trace_item=live_entry,
+                    )
+                elif t_names:
+                    self._emit_progress(
+                        f"第 {logical_round}/{capped_rounds} 轮 · 正在准备执行 {', '.join(t_names)}…"
+                    )
 
             try:
                 if self.progress_callback is not None:
@@ -396,13 +470,14 @@ class AutonomousResearchAgent:
                     "step_id": cot_step_id,
                     "round": logical_round,
                     "step_type": "reasoning",
-                    "title": f"第 {logical_round} 轮 · 模型思考与决策",
+                    "status": "success",
+                    "title": f"第 {logical_round} 轮 · 思考与检索决策",
                     "reasoning_content": reasoning_txt or assistant_text,
                     "tool_name": "",
                     "tool_args": {},
                     "code": "",
                     "command": "",
-                    "stdout": assistant_text if reasoning_txt and assistant_text else "",
+                    "stdout": "",
                     "stderr": "",
                     "exit_code": 0,
                     "duration_ms": elapsed_ms,
@@ -410,7 +485,7 @@ class AutonomousResearchAgent:
                 }
                 trace.append(r_entry)
                 self._emit_progress(
-                    f"第 {logical_round}/{capped_rounds} 轮 · 正在思考检索线索与数据核验策略…",
+                    f"第 {logical_round}/{capped_rounds} 轮 · 思考与工具规划完成",
                     trace_item=r_entry,
                 )
 
@@ -455,15 +530,17 @@ class AutonomousResearchAgent:
                     "step_id": f"r{logical_round}_t{turn_idx}_tool_{tc_idx}",
                     "round": logical_round,
                     "step_type": fn_name or "tool",
+                    "status": "running",
                     "title": fn_name,
                     "reasoning_content": "",
                     "tool_name": fn_name,
                     "tool_args": args,
                     "code": "",
                     "command": "",
-                    "stdout": "正在执行中…",
+                    "terminal_log": "",
+                    "stdout": "",
                     "stderr": "",
-                    "exit_code": 0,
+                    "exit_code": None,
                     "duration_ms": 0,
                     "timestamp": _now_iso(),
                 }
@@ -478,26 +555,51 @@ class AutonomousResearchAgent:
                     rem_sku = max(0, max_searches_per_sku_round - used_sku)
                     rem_total = max(0, max_total_searches_round - total_searches_this_round)
                     allowed_n = min(len(queries), rem_sku, rem_total)
+                    q_preview = queries[:allowed_n] if allowed_n > 0 else queries
                     step_entry["title"] = f"联网搜索 · {sku} ({stype})"
+                    step_entry["command"] = (
+                        "\n".join(
+                            f'$ search --sku "{sku}" --type {stype} "{q}"'
+                            for q in q_preview
+                        )
+                        or f'$ search --sku "{sku}" --type {stype}'
+                    )
+                    log_lines: List[str] = ["正在连接权威信源检索接口…"]
+                    step_entry["terminal_log"] = "\n".join(log_lines)
                     self._emit_progress(
                         f"正在检索「{sku}」的权威参数与口碑信息（第 {logical_round}/{capped_rounds} 轮）…",
                         trace_item=dict(step_entry),
                     )
                     if allowed_n <= 0:
+                        quota_err = (
+                            f"「{sku}」在本轮（第 {logical_round} 轮）已达到单机型 3 次搜索上限（本轮总搜索 {total_searches_this_round}/{max_total_searches_round}），"
+                            "请优先调用 fetch_url/run_python 处理已抓到的链接或保存规格，勿重复搜索。"
+                        )
                         tool_result = {
                             "provider": self.searcher.resolve_provider() or "none",
                             "hits_count": 0,
                             "hits": [],
                             "quota_reached": True,
-                            "errors": [
-                                f"「{sku}」在本轮（第 {logical_round} 轮）已达到单机型 3 次搜索上限（本轮总搜索 {total_searches_this_round}/{max_total_searches_round}），"
-                                "请优先调用 fetch_url/run_python 处理已抓到的链接或保存规格，勿重复搜索。"
-                            ],
+                            "errors": [quota_err],
                         }
+                        log_lines.append(f"[WARN] 配额上限：{quota_err}")
                     else:
                         exec_queries = queries[:allowed_n]
                         per_sku_round_searches[sku_key] = used_sku + len(exec_queries)
                         total_searches_this_round += len(exec_queries)
+
+                        def _on_search_log(
+                            line_msg: str,
+                            phase_hint: str,
+                            _lines: List[str] = log_lines,
+                            _entry: Dict[str, Any] = step_entry,
+                            _t0: float = step_t0,
+                        ) -> None:
+                            _lines.append(line_msg)
+                            _entry["terminal_log"] = "\n".join(_lines)
+                            _entry["duration_ms"] = int((time.monotonic() - _t0) * 1000)
+                            self._emit_progress(phase_hint, trace_item=dict(_entry))
+
                         tool_result, ev_counter = self._exec_web_search(
                             env=env,
                             db=db,
@@ -506,14 +608,30 @@ class AutonomousResearchAgent:
                             queries=exec_queries,
                             ori_question=brief.core_decision,
                             ev_counter=ev_counter,
+                            on_progress_log=_on_search_log,
                         )
+                    has_err = bool(tool_result.get("quota_reached")) or (
+                        bool(tool_result.get("errors")) and int(tool_result.get("hits_count") or 0) == 0
+                    )
+                    err_list = [str(e) for e in (tool_result.get("errors") or []) if str(e).strip()]
+                    if err_list and not tool_result.get("quota_reached"):
+                        log_lines.append(f"[ERROR] {'；'.join(err_list)}")
+                    log_lines.append(
+                        f"[SUMMARY] 检索完成 · 累计入库命中 {int(tool_result.get('hits_count') or 0)} 条"
+                    )
                     step_entry["stdout"] = json.dumps(tool_result, ensure_ascii=False, indent=2)
+                    step_entry["terminal_log"] = "\n".join(log_lines)
+                    step_entry["stderr"] = "\n".join(err_list)
+                    step_entry["exit_code"] = 1 if has_err else 0
+                    step_entry["status"] = "error" if has_err else "success"
 
                 elif fn_name == "fetch_url":
                     url = str(args.get("url") or "").strip()
                     sku = str(args.get("sku_name") or brief.our_product)
                     stype = _map_source_type(str(args.get("source_type") or "official_spec"))
                     step_entry["title"] = f"抓取网页 · {url[:60]}"
+                    step_entry["command"] = f'$ fetch "{url}" --sku "{sku}" --type {stype}'
+                    step_entry["terminal_log"] = f"正在请求 {url} 并清洗 HTML 正文…"
                     self._emit_progress(
                         f"正在抓取网页详情（{extract_domain(url) or sku}）…",
                         trace_item=dict(step_entry),
@@ -526,7 +644,23 @@ class AutonomousResearchAgent:
                         source_type=stype,
                         ev_counter=ev_counter,
                     )
-                    step_entry["stdout"] = _truncate(str(tool_result.get("preview") or json.dumps(tool_result, ensure_ascii=False)), 4200)
+                    step_entry["stdout"] = _truncate(
+                        str(tool_result.get("preview") or json.dumps(tool_result, ensure_ascii=False)),
+                        4200,
+                    )
+                    if not tool_result.get("ok"):
+                        err_msg = str(tool_result.get("error") or "网页抓取失败或正文为空")
+                        step_entry["exit_code"] = 1
+                        step_entry["status"] = "error"
+                        step_entry["stderr"] = err_msg
+                        step_entry["terminal_log"] = f"[FAILED] {err_msg}"
+                    else:
+                        step_entry["exit_code"] = 0
+                        step_entry["status"] = "success"
+                        step_entry["terminal_log"] = (
+                            f"[200 OK] 已保存快照 -> {tool_result.get('plain_text_path')} "
+                            f"({tool_result.get('evidence_id')})\n\n{step_entry['stdout']}"
+                        )
 
                 elif fn_name == "run_python":
                     script_seq += 1
@@ -534,53 +668,87 @@ class AutonomousResearchAgent:
                     code = str(args.get("code") or "")
                     step_entry["step_type"] = "python"
                     step_entry["title"] = f"Python 脚本 · {purpose}"
+                    step_entry["command"] = f"$ python3 worksheets/_agent_step_{script_seq}.py"
                     step_entry["code"] = code
+                    step_entry["stdout"] = ""
+                    step_entry["terminal_log"] = "正在隔离沙箱中执行 Python 脚本…"
                     self._emit_progress(
                         f"正在运行数据处理与参数提取脚本：{purpose}…",
                         trace_item=dict(step_entry),
                     )
                     tool_result = self._exec_python(env, script_seq, code)
+                    exit_code = int(tool_result.get("exit_code") or 0)
                     step_entry["stdout"] = str(tool_result.get("stdout") or "")
                     step_entry["stderr"] = str(tool_result.get("stderr") or "")
-                    step_entry["exit_code"] = int(tool_result.get("exit_code") or 0)
+                    step_entry["terminal_log"] = ""
+                    step_entry["exit_code"] = exit_code
+                    step_entry["status"] = "success" if exit_code == 0 else "error"
 
                 elif fn_name == "run_shell":
                     purpose = str(args.get("purpose") or "CLI 命令行核验")
                     cmd = str(args.get("command") or "")
                     step_entry["step_type"] = "shell"
                     step_entry["title"] = f"CLI 终端 · {purpose}"
-                    step_entry["command"] = cmd
+                    step_entry["command"] = f"$ {cmd}" if cmd else "$ (empty)"
+                    step_entry["stdout"] = ""
+                    step_entry["terminal_log"] = "正在隔离工作目录执行终端指令…"
                     self._emit_progress(
                         f"正在核对已采集的本地网页文本：{purpose}…",
                         trace_item=dict(step_entry),
                     )
                     tool_result = self._exec_shell(env, cmd)
+                    exit_code = int(tool_result.get("exit_code") or 0)
                     step_entry["stdout"] = str(tool_result.get("stdout") or "")
                     step_entry["stderr"] = str(tool_result.get("stderr") or "")
-                    step_entry["exit_code"] = int(tool_result.get("exit_code") or 0)
+                    step_entry["terminal_log"] = ""
+                    step_entry["exit_code"] = exit_code
+                    step_entry["status"] = "success" if exit_code == 0 else "error"
 
                 elif fn_name == "save_specs":
                     specs_in = list(args.get("specs") or [])
+                    step_entry["step_type"] = "save_specs"
                     step_entry["title"] = f"参数入库 · {len(specs_in)} 项"
+                    step_entry["command"] = "\n".join(
+                        f"UPSERT sku_specs ({it.get('sku_name')}) {it.get('field_name')} = {it.get('value')} [{it.get('evidence_id')}]"
+                        for it in specs_in[:15]
+                        if isinstance(it, dict)
+                    ) or "$ save_specs (0 items)"
+                    step_entry["terminal_log"] = f"正在校验并写入 {len(specs_in)} 项实证规格参数…"
                     self._emit_progress(
                         f"正在校验并入库 {len(specs_in)} 项实证规格参数…",
                         trace_item=dict(step_entry),
                     )
                     tool_result = self._exec_save_specs(db, specs_in)
+                    saved_n = int(tool_result.get("saved") or 0)
+                    rej = [str(r) for r in (tool_result.get("rejected") or []) if str(r).strip()]
+                    exit_code = 1 if (saved_n == 0 and rej) else 0
                     step_entry["stdout"] = json.dumps(tool_result, ensure_ascii=False)
+                    step_entry["stderr"] = "\n".join(rej)
+                    step_entry["exit_code"] = exit_code
+                    step_entry["status"] = "error" if exit_code != 0 else "success"
+                    step_entry["terminal_log"] = (
+                        f"成功写入 SQLite 规格库: {saved_n} 项"
+                        + (f"\n拦截项 ({len(rej)}): " + "；".join(rej) if rej else "")
+                    )
 
                 elif fn_name == "finish_research":
                     finished_payload = dict(args)
                     step_entry["title"] = "完成研究门禁评估"
-                    self._emit_progress("已完成证据与规格盘点，准备进入对比计算阶段…", trace_item=dict(step_entry))
+                    step_entry["command"] = "$ finish_research --verify-completeness"
                     tool_result = {"acknowledged": True, "summary": str(args.get("summary") or "")}
                     step_entry["stdout"] = json.dumps(finished_payload, ensure_ascii=False, indent=2)
+                    step_entry["terminal_log"] = str(args.get("summary") or "已完成多轮检索与规格完整性盘点。")
+                    step_entry["exit_code"] = 0
+                    step_entry["status"] = "success"
+                    self._emit_progress("已完成证据与规格盘点，准备进入对比计算阶段…", trace_item=dict(step_entry))
                     should_stop = True
 
                 else:
                     tool_result = {"error": f"未知工具: {fn_name}"}
                     step_entry["exit_code"] = 1
+                    step_entry["status"] = "error"
                     step_entry["stderr"] = tool_result["error"]
+                    step_entry["terminal_log"] = f"[ERROR] {tool_result['error']}"
 
                 step_entry["duration_ms"] = int((time.monotonic() - step_t0) * 1000)
                 trace.append(step_entry)
@@ -669,15 +837,22 @@ class AutonomousResearchAgent:
         queries: Sequence[str],
         ori_question: str,
         ev_counter: int,
+        on_progress_log: Optional[Callable[[str, str], None]] = None,
     ) -> tuple[Dict[str, Any], int]:
         provider = self.searcher.resolve_provider()
         results_out: List[Dict[str, Any]] = []
         errors: List[str] = []
         mapped_st = _map_source_type(source_type)
         search_st = _to_hit_search_type(source_type)
+        total_q = len(queries)
 
         if provider in {"deepseek", "tavily", "serper"}:
-            for q in queries:
+            for q_idx, q in enumerate(queries, start=1):
+                if on_progress_log is not None:
+                    on_progress_log(
+                        f"[{q_idx}/{total_q}] 正在检索: {q}",
+                        f"正在检索「{sku_name}」第 {q_idx}/{total_q} 组关键词…",
+                    )
                 try:
                     if provider == "deepseek":
                         hits = self.searcher._search_deepseek(sku_name, search_st, q, ori_question=ori_question)
@@ -685,6 +860,7 @@ class AutonomousResearchAgent:
                         hits = self.searcher._search_tavily(sku_name, search_st, q)
                     else:
                         hits = self.searcher._search_serper(sku_name, search_st, q)
+                    q_lines: List[str] = []
                     for h in hits[:4]:
                         body = h.snapshot_text or h.snippet or ""
                         ev_id = ""
@@ -715,8 +891,24 @@ class AutonomousResearchAgent:
                                 "snippet": _truncate(body, 600),
                             }
                         )
+                        tag = ev_id or "no_text"
+                        q_lines.append(f"  · [{tag}] {h.domain or 'web'} · {h.title[:48]}")
+                    if on_progress_log is not None:
+                        summary_msg = f'[OK] "{q}" -> 命中 {len(hits[:4])} 条'
+                        if q_lines:
+                            summary_msg += "\n" + "\n".join(q_lines)
+                        on_progress_log(
+                            summary_msg,
+                            f"「{sku_name}」第 {q_idx}/{total_q} 组关键词命中 {len(hits[:4])} 条线索",
+                        )
                 except Exception as exc:
-                    errors.append(f"{q}: {exc}")
+                    err_s = f"{q}: {exc}"
+                    errors.append(err_s)
+                    if on_progress_log is not None:
+                        on_progress_log(
+                            f'[ERR] "{q}": {exc}',
+                            f"「{sku_name}」检索异常：{exc}",
+                        )
         else:
             errors.append("未配置可用联网检索 API Key（DEEPSEEK_API_KEY / TAVILY_API_KEY / SERPER_API_KEY）")
 

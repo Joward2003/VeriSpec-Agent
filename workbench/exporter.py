@@ -17,6 +17,7 @@ from core.verifier import (
     is_claim_exportable,
     is_claim_publishable,
 )
+from core.voc_analysis import analyze_voc
 from core.writer_agent import ReportWriterAgent, sanitize_written_report_for_external
 from workbench.office_exporter import export_report_docx, export_worksheets_xlsx
 
@@ -202,6 +203,7 @@ def export_workbench_html(
         "report_sections": safe_sections,
         "spec_matrix": spec_matrix,
         "evidence_meta": evidence_meta,
+        "voc_analysis": analyze_voc(env, evidences),
         "office_downloads": office_downloads,
         "claims": [c.model_dump() for c in filtered_claims],
         "recommendations": filtered_recs,

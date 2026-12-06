@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from core.db import RunDatabase
 from core.env import LocalIsolatedEnv
 from core.extractor import wrap_untrusted_text
+from core.intent import is_hypothetical_concept_sku
 from core.prompts import PromptRegistry
 from core.schemas import (
     ActionRecommendation,
@@ -24,6 +25,7 @@ from core.schemas import (
     WrittenReport,
 )
 from core.synthesizer import MISSING_INTERNAL_DATA_CHECKLIST, SCENARIO_LABELS
+from core.voc_analysis import analyze_voc
 
 SCENARIO_WRITER_PROMPT_KEYS: Dict[str, str] = {
     "feature_launch": "writer_feature_launch",
@@ -261,14 +263,26 @@ def build_writing_context(
     evidences = db.list_evidence(exclude_internal=is_external)
     allowed_ev_ids = {ev.evidence_id for ev in evidences}
 
+    our_is_concept = is_hypothetical_concept_sku(
+        brief.our_product,
+        scenario=brief.scenario,
+        our_product=brief.our_product,
+        context_text=brief.core_decision,
+    )
     brief_ctx: Dict[str, Any] = {
         "our_product": brief.our_product,
+        "our_product_is_concept": our_is_concept,
         "scenario": brief.scenario,
         "scenario_label": SCENARIO_LABELS.get(brief.scenario, brief.scenario),
         "target_market": brief.target_market,
         "target_users": brief.target_users,
         "core_decision": brief.core_decision,
     }
+    if our_is_concept:
+        brief_ctx["our_product_guidance"] = (
+            "本品为参数未定的拟立项新机，请基于对标竞品的价格区间、硬件梯度与口碑痛点，"
+            "在报告中直接推导并给出本品的具体推荐参数定义方案，切勿将本品视为缺少数据的已上市机型。"
+        )
     if not is_external:
         brief_ctx["audience"] = brief.audience
         brief_ctx["constraints"] = list(brief.constraints)
@@ -377,6 +391,10 @@ def build_writing_context(
         if len(ev_excerpts) >= 10:
             break
 
+    voc = analyze_voc(env, evidences)
+    for quote in voc["quotes"]:
+        quote["text"], _ = wrap_untrusted_text(quote["text"], quote["source"])
+
     clean_gaps = [
         str(g)
         for g in analysis_gaps
@@ -395,6 +413,7 @@ def build_writing_context(
         "claims": claim_ctx,
         "recommendations": rec_ctx,
         "evidence_excerpts": ev_excerpts,
+        "voc_analysis": voc,
         "analysis_gaps": [] if is_external else clean_gaps,
         "missing_internal_checklist": list(MISSING_INTERNAL_DATA_CHECKLIST)
         if brief.scenario == "post_launch_review"
@@ -657,21 +676,13 @@ def _build_deterministic_written_report(
     )
 
     # Chapter 4: Real-world VoC / Excerpts & Gap Analysis
-    voc_claims = [c for c in claims if "口碑" in c["claim_text"] or "发热" in c["claim_text"] or c["claim_type"] == "inference"]
+    voc_claims = [c for c in claims if "口碑" in c["claim_text"] or "发热" in c["claim_text"]]
     voc_bullets: List[str] = []
     for c in voc_claims[:4]:
         ev_refs = ", ".join(c["evidence_ids"])
         lim = f"；边界提示：{'；'.join(c['limitations'])}" if c["limitations"] else ""
         voc_bullets.append(f"**{c['claim_id']} 核查发现**：{c['claim_text']} [{ev_refs}]{lim}")
-    for ex in excerpts[:4]:
-        raw_snippet = str(ex.get("plain_excerpt") or ex.get("excerpt") or "")
-        snippet = next((ln.strip() for ln in raw_snippet.splitlines() if ln.strip()), "")[:180]
-        if snippet:
-            voc_bullets.append(f"**信源实录摘录（{ex['sku_name']} · {ex['evidence_id']}）**：{snippet}")
-
-    ch4_paras = [
-        "纸面参数之外，重负载高帧游戏、连续影像拍摄与多任务并发下的温控调度及续航衰减，直接决定用户日常真实感知。"
-    ]
+    ch4_paras = [ctx["voc_analysis"]["summary"]]
     if brief.scenario == "new_product_pitch":
         ch4_paras.append(
             "【卡诺模型机遇拆解】结合现有公开评测与用户吐槽反馈，基础续航与温控稳定性属于“基本型要求”，而兼顾轻薄手感与超快充体验具备“兴奋型机会点”潜力（需在立项后通过定量用户调研进一步验证比例）。"
@@ -688,7 +699,7 @@ def _build_deterministic_written_report(
             ReportSubsection(
                 subheading="1. 实测反馈与真实用户评价交叉印证",
                 paragraphs=ch4_paras,
-                bullet_points=voc_bullets or ["当前已入库实测样本表现稳定，建议后续补充更多社区长测与电商追评样本。"],
+                bullet_points=voc_bullets,
             )
         ],
         chart_key="voc_sentiment",

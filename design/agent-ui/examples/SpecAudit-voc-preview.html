@@ -1,0 +1,976 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' about:; img-src data:">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VeriSpec · 竞品调研报告工作台</title>
+  <style>
+    :root {
+      --bg: #F4F6F9;
+      --surface: #FFFFFF;
+      --surface-soft: #F8FAFC;
+      --surface-tint: #EFF6FF;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --ink: #14243A;
+      --ink-2: #334155;
+      --muted: #64748B;
+      --cobalt: #2459C8;
+      --cobalt-hover: #1D4ED8;
+      --green: #15803D;
+      --green-bg: #ECFDF5;
+      --green-bd: #BBF7D0;
+      --amber: #B47B2B;
+      --amber-bg: #FFFBEB;
+      --amber-bd: #FDE68A;
+      --red: #B91C1C;
+      --red-bg: #FEF2F2;
+      --red-bd: #FECACA;
+      --rail-w: 204px;
+      --header-h: 56px;
+      --footer-h: 52px;
+      --radius: 10px;
+      --shadow-sm: 0 1px 3px rgba(20, 36, 58, 0.05);
+      --shadow-md: 0 10px 26px rgba(20, 36, 58, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.6;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    button { font: inherit; cursor: pointer; }
+    input, textarea { font: inherit; }
+    .hidden { display: none !important; }
+
+    /* Global Fixed Top Header (56px) */
+    .topbar {
+      height: var(--header-h);
+      flex: 0 0 var(--header-h);
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: 0 18px;
+      gap: 12px;
+      z-index: 20;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-lockup {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1;
+    }
+    .brand-divider {
+      width: 1px;
+      height: 16px;
+      background: var(--border-strong);
+      flex-shrink: 0;
+    }
+    .phase-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .run-subtitle {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 4-Step Stepper */
+    .stepper {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+    }
+    .step-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .step-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .step-item.done { color: var(--green); }
+    .step-item.done .step-dot {
+      background: var(--green-bg);
+      color: var(--green);
+      border: 1px solid var(--green-bd);
+    }
+    .step-item.active { color: var(--cobalt); font-weight: 700; }
+    .step-item.active .step-dot {
+      background: var(--cobalt);
+      color: #FFFFFF;
+    }
+    .step-sep { color: var(--border-strong); font-size: 11px; }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+    }
+    .status-pill.pending { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .status-pill.approved { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
+    .status-pill.rejected { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+    .mode-pill {
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    /* Main Shell */
+    .shell {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* Collapsible Left Rail (204px <-> 64px) */
+    .left-rail {
+      width: var(--rail-w);
+      flex: 0 0 var(--rail-w);
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: width 150ms ease, flex-basis 150ms ease;
+      overflow: hidden;
+    }
+    body.rail-collapsed .left-rail {
+      width: 64px;
+      flex-basis: 64px;
+    }
+    .rail-top { padding: 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .rail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 4px 8px;
+    }
+    .rail-brand {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .rail-toggle {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+    .rail-toggle:hover { background: var(--surface-tint); border-color: var(--cobalt); color: var(--cobalt); }
+    .rail-nav-btn {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      border-radius: 8px;
+      padding: 9px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      text-align: left;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .rail-nav-btn:hover { background: var(--surface-soft); }
+    .rail-nav-btn.active {
+      background: var(--surface-tint);
+      border-color: #C7D7F9;
+      color: var(--cobalt);
+      font-weight: 700;
+    }
+    .rail-nav-left { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+    .rail-icon { width: 20px; text-align: center; flex-shrink: 0; font-size: 13px; }
+    .rail-count {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .rail-nav-btn.active .rail-count {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+    }
+    body.rail-collapsed .rail-brand,
+    body.rail-collapsed .rail-label,
+    body.rail-collapsed .rail-count,
+    body.rail-collapsed .rail-meta-detail { display: none; }
+    body.rail-collapsed .rail-head { justify-content: center; }
+    body.rail-collapsed .rail-nav-btn { justify-content: center; padding: 9px 6px; }
+
+    .rail-bottom {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-soft);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .rail-meta-line { margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Workspace Layout: Report-First Single Column by Default, Split Only in Audit Tab */
+    .workspace {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr;
+      overflow: hidden;
+    }
+    .workspace.with-snapshot {
+      grid-template-columns: minmax(430px, 1.05fr) minmax(380px, 0.95fr);
+    }
+
+    .center-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--bg);
+    }
+    .workspace.with-snapshot .center-pane {
+      border-right: 1px solid var(--border);
+    }
+    .center-toolbar {
+      flex: 0 0 auto;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .filter-pill {
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .filter-pill.active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #FFFFFF;
+    }
+
+    .center-scroll {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 20px 24px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Centered Editorial Report Reader (Default Full-Width View) */
+    .report-container {
+      width: min(940px, 100%);
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .report-hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 26px;
+      box-shadow: var(--shadow-sm);
+      border-top: 4px solid var(--cobalt);
+    }
+    .report-hero h1 {
+      margin: 6px 0 8px;
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--ink);
+      line-height: 1.3;
+    }
+    .report-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .meta-cell {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .meta-k { font-size: 11px; color: var(--muted); }
+    .meta-v { font-size: 13px; font-weight: 700; color: var(--ink); margin-top: 2px; }
+
+    /* Magazine-grade Editorial Article Typography & Charts */
+    .article-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 28px;
+      box-shadow: var(--shadow-sm);
+    }
+    .article-toc {
+      margin: 0 0 20px;
+      padding: 14px 18px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .article-toc-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--ink);
+      margin-bottom: 8px;
+    }
+    .article-toc-links {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 6px 14px;
+    }
+    .article-toc-links a {
+      font-size: 13px;
+      color: var(--cobalt);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .article-toc-links a:hover { text-decoration: underline; }
+    .article-prose p {
+      margin: 0 0 12px;
+      font-size: 15px;
+      line-height: 1.85;
+      color: var(--ink-2);
+    }
+    .chapter-block {
+      padding: 20px 0;
+      border-top: 1px solid var(--border);
+    }
+    .chapter-heading {
+      margin: 0 0 10px;
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--ink);
+      letter-spacing: -0.01em;
+    }
+    .chapter-lead {
+      font-size: 15px;
+      line-height: 1.82;
+      color: var(--ink);
+      margin: 0 0 12px;
+      font-weight: 500;
+    }
+    .subsec-heading {
+      margin: 14px 0 8px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .chapter-bullets {
+      margin: 8px 0 12px;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .chapter-bullets li {
+      font-size: 14.5px;
+      line-height: 1.8;
+      color: var(--ink-2);
+    }
+    .chapter-takeaway {
+      margin-top: 14px;
+      padding: 11px 15px;
+      border-radius: 8px;
+      background: #EFF6FF;
+      border-left: 4px solid var(--cobalt);
+      font-size: 13.5px;
+      line-height: 1.7;
+      color: #1E3A8A;
+    }
+    .chart-figure {
+      margin: 14px 0;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .chart-caption {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    .voc-panel { line-height: 1.65; font-size: 14px; overflow-wrap: anywhere; }
+    .voc-panel h4 { font-size: 18px; margin: 0; }
+    .voc-panel h5 { margin: 14px 0 8px; font-size: 14px; }
+    .voc-panel p { margin: 6px 0; }
+    .voc-grid, .voc-cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+    .voc-panel table { width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .voc-panel :is(th,td) { padding: 5px 2px; white-space: normal; background: transparent; text-align: left; border: 0; }
+    .voc-panel td:last-child { text-align: right; color: #0f766e; }
+    .voc-meter { background: #e2e8f0; min-width: 48px; border-radius: 3px; }
+    .voc-meter i { display: block; height: 8px; background: #2459c8; border-radius: inherit; }
+    .voc-cloud { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 14px; line-height: 1.4; color: #184da3; font-weight: 650; }
+    .voc-cloud span { white-space: nowrap; }
+    .voc-cloud span:nth-child(even) { color: #0f766e; }
+    .voc-cloud small { font-size: 11px; margin-left: 3px; color: #52647c; }
+    .voc-panel figcaption, .voc-panel footer { color: #53657a; font-size: 12px; margin-top: 10px; }
+    .voc-cards { grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); }
+    .voc-panel blockquote { display: flex; flex-direction: column; background: white; border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 0; break-inside: avoid; }
+    .voc-panel blockquote header, .voc-panel blockquote footer { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font-size: 12px; }
+    .voc-panel blockquote footer { margin-top: auto; justify-content: space-between; }
+    .voc-panel blockquote strong { color: #184da3; }
+    /* Cards & Claim Rows */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+    .card-hd {
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+    .card-sub { font-size: 12px; color: var(--muted); }
+    .card-bd { padding: 14px 16px; }
+
+    .claim-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .claim-card:hover { border-color: var(--border-strong); }
+    .claim-card.selected {
+      border-color: var(--cobalt);
+      box-shadow: 0 0 0 2px rgba(36, 89, 200, 0.12);
+    }
+    .claim-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .claim-id { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-2);
+    }
+    .badge.l1 { background: #EFF6FF; color: #1D4ED8; border-color: #BFDBFE; }
+    .badge.l2 { background: #F0FDF4; color: #15803D; border-color: #BBF7D0; }
+    .badge.l3 { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .badge.ok { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-bd); }
+    .badge.bad { background: var(--red-bg); color: var(--red); border-color: var(--red-bd); }
+
+    .claim-stmt {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 6px;
+      line-height: 1.55;
+    }
+    .claim-impact {
+      font-size: 12px;
+      color: var(--ink-2);
+      margin-bottom: 8px;
+      line-height: 1.55;
+    }
+    .src-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .src-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid #C7D7F9;
+      background: var(--surface-tint);
+      color: var(--cobalt);
+      font-size: 11px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .src-chip:hover { background: #DCE7FB; }
+    .src-chip.active { background: var(--cobalt); color: #FFFFFF; border-color: var(--cobalt); }
+
+    /* Formula / Worksheet Accordion */
+    .ws-box {
+      margin-top: 8px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface-soft);
+      overflow: hidden;
+    }
+    .ws-summary {
+      padding: 8px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+      background: var(--surface-soft);
+      border: 0;
+      width: 100%;
+      text-align: left;
+    }
+    .ws-detail { padding: 9px 11px; border-top: 1px solid var(--border); font-size: 12px; display: none; }
+    .ws-box.open .ws-detail { display: block; }
+    .ws-pre {
+      margin: 6px 0 0;
+      padding: 8px;
+      border-radius: 5px;
+      background: #0F172A;
+      color: #E2E8F0;
+      font-size: 11px;
+      overflow-x: auto;
+    }
+
+    /* Verification & Action Controls */
+    .claim-checks {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      margin-top: 8px;
+    }
+    .action-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+    .btn-sm {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-2);
+    }
+    .btn-sm:hover { border-color: var(--border-strong); background: var(--surface-soft); }
+    .btn-approve.active { background: var(--green); border-color: var(--green); color: #FFFFFF; }
+    .btn-revision.active { background: var(--amber); border-color: var(--amber); color: #FFFFFF; }
+    .btn-reject.active { background: var(--red); border-color: var(--red); color: #FFFFFF; }
+
+    .taxonomy-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tax-chip {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--muted);
+    }
+    .tax-chip.active {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: var(--amber);
+      font-weight: 600;
+    }
+    .comment-input {
+      width: 100%;
+      margin-top: 8px;
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--ink);
+      background: var(--surface);
+    }
+    .comment-input:focus { outline: none; border-color: var(--cobalt); }
+
+    /* Recommendations & 5-Stage Narrative */
+    .rec-item {
+      padding: 11px 13px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 8px;
+      background: var(--surface-soft);
+    }
+    .rec-item.blocked { border-color: var(--amber-bd); background: var(--amber-bg); }
+    .rec-item:last-child { margin-bottom: 0; }
+    .narrative-grid { display: grid; grid-template-columns: 1fr; gap: 8px; font-size: 13px; }
+    .narrative-item {
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+    .narrative-k { font-weight: 700; color: var(--ink); margin-bottom: 3px; }
+
+    /* Spec Parameter Matrix Table */
+    .matrix-wrap { overflow-x: auto; }
+    table.matrix {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    table.matrix th, table.matrix td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      white-space: nowrap;
+    }
+    table.matrix th {
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 12px;
+    }
+    table.matrix tr:hover td { background: #F8FAFF; }
+
+    /* Right Column: Optional Webpage Snapshot Reader (Visible Only in Audit Tab) */
+    .right-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--surface);
+    }
+    .snapshot-bar {
+      flex: 0 0 auto;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .snapshot-meta { min-width: 0; }
+    .snapshot-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .snapshot-domain {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .quote-banner {
+      flex: 0 0 auto;
+      padding: 8px 14px;
+      background: var(--amber-bg);
+      border-bottom: 1px solid var(--amber-bd);
+      font-size: 12px;
+      color: #78350F;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .snapshot-frame-wrap { flex: 1 1 auto; min-height: 0; background: #FFFFFF; }
+    #snapshot-frame { width: 100%; height: 100%; border: 0; display: block; }
+
+    /* Bottom Fixed Action Footer */
+    .footer-bar {
+      height: var(--footer-h);
+      flex: 0 0 var(--footer-h);
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 25;
+    }
+    .footer-status { font-size: 12px; color: var(--muted); }
+    .footer-actions { display: flex; align-items: center; gap: 10px; position: relative; }
+    .btn-outline {
+      padding: 7px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .btn-outline:hover { background: var(--surface-soft); border-color: var(--ink); }
+    .btn-primary {
+      padding: 7px 15px;
+      border-radius: 7px;
+      border: 1px solid var(--cobalt);
+      background: var(--cobalt);
+      color: #FFFFFF;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .btn-primary:hover { background: var(--cobalt-hover); }
+
+    .export-menu {
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 8px);
+      width: 250px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: var(--shadow-md);
+      padding: 6px;
+      display: none;
+      z-index: 40;
+    }
+    .export-menu.open { display: block; }
+    .menu-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .menu-item:hover { background: var(--surface-tint); color: var(--cobalt); }
+    .menu-item-sub { font-size: 11px; color: var(--muted); }
+
+    @media (max-width: 1024px) {
+      body { overflow: auto; }
+      .workspace.with-snapshot { grid-template-columns: 1fr; overflow: visible; }
+      .right-pane { min-height: 460px; border-top: 1px solid var(--border); }
+    }
+
+    @media print {
+      .topbar, .left-rail, .center-toolbar, .footer-bar, .action-btns, .taxonomy-row, .comment-input, .right-pane {
+        display: none !important;
+      }
+      body, .shell, .workspace, .center-pane, .center-scroll {
+        height: auto !important;
+        overflow: visible !important;
+        display: block !important;
+        background: #FFFFFF !important;
+      }
+      .claim-card, .card, .report-hero { break-inside: avoid; box-shadow: none; margin-bottom: 10px; }
+    }
+  </style>
+<style>body {background:white!important;padding:20px;height:auto!important;overflow:visible!important} figure{margin:0!important}</style><style>body{max-width:1100px;margin:auto!important}dialog{width:min(820px,90vw);border:1px solid #d0dae7;border-radius:12px}iframe{width:100%;height:66vh;border:0}dialog::backdrop{background:#0f172a88}</style></head><body><figure class="chart-figure voc-panel">
+            <h4>评论里反复出现了什么？</h4>
+            <p>去重后 120 条样本中，38 条提到价格、37 条提到续航、37 条提到影像。其中 12 条同时提到续航和屏幕。 重复出现的问题线索包括续航下降（3 条）、卡顿掉帧（2 条）。</p>
+            <div class="voc-grid"><div><h5>主题提及与点赞</h5>
+            <table><tbody>
+            <tr><th scope="row">价格</th>
+              <td><div class="voc-meter"><i style="width:100%"></i></div></td>
+              <td>38 条</td>
+              <td>70 赞 · 5 条有记录</td></tr>
+            <tr><th scope="row">续航</th>
+              <td><div class="voc-meter"><i style="width:97.36842105263158%"></i></div></td>
+              <td>37 条</td>
+              <td>96 赞 · 8 条有记录</td></tr>
+            <tr><th scope="row">影像</th>
+              <td><div class="voc-meter"><i style="width:97.36842105263158%"></i></div></td>
+              <td>37 条</td>
+              <td>21 赞 · 5 条有记录</td></tr>
+            <tr><th scope="row">屏幕</th>
+              <td><div class="voc-meter"><i style="width:78.94736842105263%"></i></div></td>
+              <td>30 条</td>
+              <td>115 赞 · 10 条有记录</td></tr>
+            <tr><th scope="row">流畅度</th>
+              <td><div class="voc-meter"><i style="width:76.3157894736842%"></i></div></td>
+              <td>29 条</td>
+              <td>82 赞 · 3 条有记录</td></tr>
+            <tr><th scope="row">充电</th>
+              <td><div class="voc-meter"><i style="width:65.78947368421052%"></i></div></td>
+              <td>25 条</td>
+              <td>78 赞 · 5 条有记录</td></tr></tbody></table></div>
+            <div><h5>原文关键词 · 提及条数</h5><div class="voc-cloud"><span style="font-size:32px">续航<small>29</small></span><span style="font-size:31.33312434572629px">性价比<small>27</small></span><span style="font-size:30.990418906011975px">屏幕<small>26</small></span><span style="font-size:29.920707574672704px">拍照<small>23</small></span><span style="font-size:29.1682959245385px">流畅<small>21</small></span><span style="font-size:29.1682959245385px">充电<small>21</small></span><span style="font-size:25.721147204827737px">手感<small>13</small></span><span style="font-size:24.157184170779367px">卡顿<small>10</small></span><span style="font-size:23.584634276091954px">价格<small>9</small></span><span style="font-size:22.97928889733891px">发热<small>8</small></span><span style="font-size:22.97928889733891px">像素<small>8</small></span><span style="font-size:22.33477000436983px">护眼<small>7</small></span><span style="font-size:22.33477000436983px">影像<small>7</small></span><span style="font-size:20.8893205861053px">发烫<small>5</small></span><span style="font-size:20.05642285072797px">防水<small>4</small></span><span style="font-size:20.05642285072797px">便宜<small>4</small></span></div></div></div>
+            <figcaption>同机型相同正文去重，非结构化帖子按片段统计。同一主题每条只计一次，跨主题可重复。提及含好评和差评，问题线索按措辞匹配，赞数仅汇总有记录的样本。</figcaption>
+            <h5>代表性原文 · 优先展示重复问题与高赞反馈</h5>
+            <div class="voc-cards"><blockquote><header><strong>续航下降</strong> · OnePlus Ace 5 </header>
+              <p>“…拉完了。知道这是内测版本但是也至于这么夸张吧，刷个抖音手机都烫手，发热严重。根本没打游戏，续航严重下滑。中途要补电。工程师难道不看用户的反馈吗，还是等到正式版在优化。手机刷个抖音烫手。”</p>
+              <footer>bbs.oneplus.com <button type="button" class="btn-sm article-src-jump" data-src="src_051" data-quote="拉完了。知道这是内测版本但是也至于这么夸张吧，刷个抖音手机都烫手，发热严重。根本没打游戏，续航严重下滑。中途要补电。工程师难道不看用户的反馈吗，还是等到正式版在优化。手机刷个抖音烫手。">查看快照 ↗</button></footer></blockquote><blockquote><header><strong>卡顿掉帧</strong> · 荣耀Power 手机 </header>
+              <p>“今天早上收到用了一天，刷抖音出现了五次画面卡顿，我用了四年多的旧手机都没出现过，网络绝对没问题不知什么原因，感觉没宣传那么好”</p>
+              <footer>detail.zol.com.cn <button type="button" class="btn-sm article-src-jump" data-src="src_063" data-quote="今天早上收到用了一天，刷抖音出现了五次画面卡顿，我用了四年多的旧手机都没出现过，网络绝对没问题不知什么原因，感觉没宣传那么好">查看快照 ↗</button></footer></blockquote><blockquote><header><strong>价格</strong> · 红米K80  · 43 赞</header>
+              <p>“到手已经使用几天了，目前没有发现什么问题，性能也很棒，感觉真的是非常丝滑，性价比拉满，成功把我这小米6的钉子户取消了，希望k80能再创辉煌，让我成为k80的钉子户。”</p>
+              <footer>detail.zol.com.cn <button type="button" class="btn-sm article-src-jump" data-src="src_057" data-quote="到手已经使用几天了，目前没有发现什么问题，性能也很棒，感觉真的是非常丝滑，性价比拉满，成功把我这小米6的钉子户取消了，希望k80能再创辉煌，让我成为k80的钉子户。">查看快照 ↗</button></footer></blockquote></div></figure>
+<dialog><form method="dialog"><button class="btn-sm">返回口碑分析</button></form><p id="quote"></p><iframe id="snapshot-frame" sandbox="allow-same-origin" title="原文快照"></iframe></dialog><script>const snapshots={"src_051": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_051<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit \u6eaf\u6e90\u5feb\u7167<\/strong> | ID: src_051 | URL: https://bbs.oneplus.com/thread/2240316602635517953 | \u6293\u53d6\u65f6\u95f4: 2026-12-06T05:30:10Z | SHA-256: aec3b2afff97ea9b...<\/div><main data-specaudit-content='true'><article><h1>\u4e00\u52a0ACE5 \u5347\u7ea7\u4e8617\u7cfb\u7edf\u53d1\u70ed\u4e25\u91cd\u7eed\u822a\u4e25\u91cd\u4e0b\u6ed1\u3002<\/h1><p>\u4e00\u52a0ACE5 \u5347\u7ea7\u4e8617\u7cfb\u7edf\u53d1\u70ed\u4e25\u91cd\u7eed\u822a\u4e25\u91cd\u4e0b\u6ed1\u3002<\/p><p>\u8fd9\u4e5f\u7528\u4e86\u4e00\u6bb5\u65f6\u95f4\uff0c\u4e00\u52a0ACE5 \u5347\u7ea7\u4e8617\u7cfb\u7edf\u62c9\u5b8c\u4e86\u3002\u77e5\u9053\u8fd9\u662f\u5185\u6d4b\u7248\u672c\u4f46\u662f\u4e5f\u81f3\u4e8e\u8fd9\u4e48\u5938\u5f20\u5427\uff0c\u5237\u4e2a\u6296\u97f3\u624b\u673a\u90fd\u70eb\u624b\uff0c\u53d1\u70ed\u4e25\u91cd\u3002\u6839\u672c\u6ca1\u6253\u6e38\u620f\uff0c\u7eed\u822a\u4e25\u91cd\u4e0b\u6ed1\u3002\u4e2d\u9014\u8981\u8865\u7535\u3002\u5de5\u7a0b\u5e08\u96be\u9053\u4e0d\u770b\u7528\u6237\u7684\u53cd\u9988\u5417\uff0c\u8fd8\u662f\u7b49\u5230\u6b63\u5f0f\u7248\u5728\u4f18\u5316\u3002\u624b\u673a\u5237\u4e2a\u6296\u97f3\u70eb\u624b\u3002<\/p><p>16\u4e0d\u884c\u5440\uff0c\u65e5\u5e38\u5237\u6296\u97f3\u3001\u770b\u5267\uff0c\u5c4f\u5e55\u957f\u4eae\u53d1\u70ed\u5361\u987f\u592a\u660e\u663e\u4e86<\/p><p>\u51fa\u538215\u611f\u89c9\u6700\u597d\uff0c\u7b4917\u6b63\u5f0f\u7248\u5427\uff0c\u770b\u770b\u600e\u4e48\u6837\u3002<\/p><p>\u6b63\u5e38\u7684\uff0c\u7528\u51e0\u5929\u5c31\u597d\u4e86\u6b63\u5e38\u4f7f\u7528\u5e94\u8be5\u65e0\u533a\u522b\uff0c\u8be5\u8bbe\u7f6e\u7684\u8bbe\u7f6e\u597d<\/p><p>16\u7684\u6700\u540e\u4e00\u4e2a\u975e\u91d1\u6807\u7248\u672c\u4e5f\u5d29\u4e86\uff0c\u4f30\u8ba1\u90fd\u52a0\u5165ACE\u817e\u8baf\u5185\u6838\u4e86\u3002\u6211\u4ece\u6765\u4e0d\u73a9\u6e38\u620f\uff0c\u592a\u5751\u4e86<\/p><p>16\u7684\u975e\u91d1\u6807\u6700\u540e\u4e00\u4e2a\u7248\u672c\u4e5f\u7eed\u822a\u5d29\u4e86\u3002\u4f30\u8ba1\u662f\u4e5f\u52a0\u5165ACE\u5185\u6838\u4e86\u3002\u6211\u4ece\u6765\u4e0d\u73a9\u6e38\u620f\uff0c\u7279\u4e48\u7684<\/p><p>\u61a7\u61ac\u5982\u68a6\u521d\u9192<\/p><p>\u5237\u6296\u97f3\u53d1\u70eb\uff1f\u6211\u6ca1\u6709\u8fd9\u4e2a\u73b0\u8c61\uff0c\u7eed\u822a\u4ec0\u4e48\u7684\u90fdOK<\/p><\/article><\/main><\/body><\/html>", "src_063": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_063<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit \u6eaf\u6e90\u5feb\u7167<\/strong> | ID: src_063 | URL: https://detail.zol.com.cn/2126/2125999/review.shtml | \u6293\u53d6\u65f6\u95f4: 2026-12-06T05:31:03Z | SHA-256: 2f353d469695331b...<\/div><main data-specaudit-content='true'><article><h1>\u8363\u8000Power(12GB/256GB)\u70b9\u8bc4<\/h1><p>ZOL\u4ea7\u54c1\u62a5\u4ef7 | \u624b\u673a<\/p><p>\u5168\u90e8\u5206\u7c7b<\/p><p># \u8363\u8000Power(12GB/256GB)\u70b9\u8bc4<\/p><p>\u7efc\u5408\u5f97\u5206<\/p><p>9.7\u5206<\/p><p>\u8fd9\u624d\u53eb\u4eba\u4eba\u90fd\u4e70\u5f97\u8d77\u7684\u624b\u673a<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7404\u670815\u65e5 09:45 1\u8d5e \u8bc4\u8bba<\/p><p>\u7ed9\u6211\u7238\u7238\u4e70\u7684\u4e00\u6b3e\u624b\u673a\u4e3b\u8981\u5c31\u662f\u89c9\u5f97\u7eed\u822a\u9ad8\uff0c\u914d\u4ef6\u4e5f\u53ef\u4ee5<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7404\u670818\u65e5 08:57 13\u8d5e \u8bc4\u8bba<\/p><p>\u97f3\u6548\u4e0d\u9519\uff0c\u5916\u89c2\u597d\u770b\uff0c\u53d1\u8d27\u4e5f\u5feb\uff0c\u63a8\u8350\u5927\u5bb6\u8d2d\u4e70\u7684\uff0c\u633a\u4e0d\u9519\u7684\u554a\u554a\u554a\u554a\u554a\u554a\u554a\u554a\u554a\u554a\u554a\u554a\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7405\u670817\u65e5 09:18 5\u8d5e \u8bc4\u8bba<\/p><p>\u8fd9\u4e2a\u624b\u673a\u8d85\u7ea7\u5361\uff0c\u62cd\u7167\uff0c\u6253\u5f00\u8f6f\u4ef6\u90fd\u5361\uff0c\u8fd9\u4e2a\u662f\u82af\u7247\u7684\u539f\u56e0\uff1f\u8fd8\u662f\u7cfb\u7edf\u4f18\u5316\u7684\u539f\u56e0\uff1f\u8bf4\u5b9e\u8bdd\u5931\u671b\u900f\u9876<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7405\u670825\u65e5 07:22 3\u8d5e \u8bc4\u8bba<\/p><p>\u7eed\u822a\u65e0\u654c\uff0c\u4fe1\u53f7\u4e5f\u5f88\u5f3a\uff0c\u5982\u679c\u518d\u4fbf\u5b9c\u70b9\u5c31\u66f4\u597d\u4e86<\/p><p>\u53d1\u8868\u4e8e\uff1a01\u670805\u65e5 03:59 \u8d5e \u8bc4\u8bba<\/p><p>\u7528\u8fc7\u6700\u6ee1\u610f\u7684\u624b\u673a\uff0c\u89e3\u51b3\u4e86\u6211\u6700\u5173\u5fc3\u7684\u4e24\u4e2a\u95ee\u9898\uff0c\u7eed\u822a\u548c\u5c4f\u5e55\u3002\u4e0d\u73a9\u6e38\u620f\u65e5\u5e38\u4f7f\u7528\u4eae\u5c4f\u65f6\u95f411\u5c0f\u65f6\u5de6\u53f3\uff0c\u5c4f\u5e55\u662f\u73b0\u5728oled\u5c4f\u91cc\u9762\u6700\u62a4\u773c\u7684\uff0c\u51b2\u7740\u8fd9\u4e24\u4e2a\uff0c\u5176\u4ed6\u7f3a\u70b9\u6211\u90fd\u80fd\u5fcd\uff0c\u5173\u952e\u8fd9\u989c\u503c\u548c\u5706\u6da6\u624b\u611f\uff08\u4e0d\u50cf\u73b0\u5728\u6e05\u4e00\u8272\u784c\u624b\u7684\u76f4\u76f4\u89d2\u8fb9\u6846\uff09\u76f8\u5f53\u4e8e\u662f\u9644\u8d60\u7684\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7412\u670824\u65e5 10:54 \u8d5e \u8bc4\u8bba<\/p><p>\u7535\u6c60\u8010\u7528\uff0c\u989c\u503c\u9ad8\uff0c\u503c\u5f97\u4fe1\u8d56\uff0c\u4e70\u4e86\u597d\u51e0\u4e2a\u4e86<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7412\u670822\u65e5 06:26 \u8d5e \u8bc4\u8bba<\/p><p>\u8363\u8000\u624b\u673a\u7684\u8d28\u91cf\u4e00\u76f4\u5f88\u7a33\u5b9a\u30028000mA\u7684\u7535\u6c60\u975e\u5e38\u7684\u8010\u7528\uff0c\u73b0\u5728\u7528\u4e24\u5929\u5b8c\u5168\u6ca1\u95ee\u9898\u3002\u53cc\u5341\u4e00\u7684\u4ef7\u683c\u4e5f\u8fd8\u53ef\u4ee5\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7412\u670812\u65e5 10:12 \u8d5e \u8bc4\u8bba<\/p><p>\u8363\u8000Power\u771f\u7684\u592a\u9999\u4e86\uff018000mAh\u9752\u6d77\u6e56\u7535\u6c60\u7eed\u822a\u65e0\u654c\uff0c\u91cd\u5ea6\u4f7f\u7528\u4e00\u5929\u8fd8\u526930%\uff0c\u5341\u9762\u6297\u6454+\u96ea\u539f\u767d\u989c\u503c\u5728\u7ebf\uff0c\u6237\u5916AI\u6a21\u5f0f\u4fe1\u53f7\u7a33\u3002\u7b2c\u4e09\u4ee3\u9a81\u9f997\u6d41\u7545\u4e0d\u5361\uff0c12+512GB\u5927\u5185\u5b58\u968f\u4fbf\u88c5\uff0c\u7eed\u822a\u7126\u8651\u661f\u4eba\u95ed\u773c\u5165\uff01<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7412\u670810\u65e5 03:51 \u8d5e \u8bc4\u8bba<\/p><p>\u5c4f\u5e55\u8d28\u611f\u4e0d\u662f\u5f88\u597d\uff0c\u7535\u6c60\u7eed\u822a\u6ca1\u6709\u60f3\u8c61\u4e2d\u7684\u90a3\u4e48\u957f\u4e00\u822c\u5427<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7412\u670808\u65e5 01:15 \u8d5e \u8bc4\u8bba<\/p><p>\u7ed9\u5bb6\u4eba\u4e70\u7684\u4e00\u6b3e\u624b\u673a\u3002\u6bd4\u8f83\u5408\u9002\u7684\u4e00\u6b3e\uff0c\u503c\u5f97\u5165\u624b\u3002\u6027\u4ecb\u6bd4\u8f83\u597d<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7408\u670812\u65e5 07:21 \u8d5e \u8bc4\u8bba<\/p><p>\u8363\u8000\u771f\u662f\u56fd\u4ea7\u7684\u5927\u54c1\u724c\uff0c\u5b9e\u5728\u662f\u975e\u5e38\u7684\u597d\uff0c\u5c24\u5176\u505a\u7684\u65b0\u6b3e\u624b\u673a\u3002\u975e\u5e38\u597d\u7528\uff0c\u642d\u914d\u65b0\u8f7d\u7684\u9e3f\u8499\u7cfb\u7edf\uff0c\u652f\u6301\u56fd\u4ea7<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7408\u670808\u65e5 10:42 \u8d5e \u8bc4\u8bba<\/p><p>\u4eca\u5929\u65e9\u4e0a\u6536\u5230\u7528\u4e86\u4e00\u5929\uff0c\u5237\u6296\u97f3\u51fa\u73b0\u4e86\u4e94\u6b21\u753b\u9762\u5361\u987f\uff0c\u6211\u7528\u4e86\u56db\u5e74\u591a\u7684\u65e7\u624b\u673a\u90fd\u6ca1\u51fa\u73b0\u8fc7\uff0c\u7f51\u7edc\u7edd\u5bf9\u6ca1\u95ee\u9898\u4e0d\u77e5\u4ec0\u4e48\u539f\u56e0\uff0c\u611f\u89c9\u6ca1\u5ba3\u4f20\u90a3\u4e48\u597d<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7408\u670804\u65e5 12:07 \u8d5e \u8bc4\u8bba<\/p><p>\u7eed\u822a\u4e0d\u662f\u5f88\u597d\uff0c\u4e5f\u5c31\u662f\u4e00\u5929\u5de6\u53f3\uff0c\u4e0d\u77e5\u9053\u662f\u4e0d\u662f\u4e70\u5230\u65e7\u624b\u673a\u8fd8\u662f\u548b\u56de\u4e8b\uff0c\u4e0d\u662f\u5f88\u597d\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7408\u670802\u65e5 06:53 \u8d5e \u8bc4\u8bba<\/p><p>\u7ed9\u5bb6\u91cc\u4eba\u6362\u7684\u65b0\u624b\u673a\uff0c\u81ea\u5df1\u4e00\u76f4\u5728\u7528\u8363\u8000\uff0c\u4e5f\u5c31\u90fd\u7ed9\u6362\u540c\u4e00\u4e2a\u724c\u5b50\u4e86\uff0cgt\u867d\u7136\u6ca1\u6709\u4e86\u536b\u661f\u901a\u4fe1\uff0c\u4f46\u662f\u6362\u4e86\u9a81\u9f998\u7684\u82af\u7247\uff0c\u4e5f\u7b97\u662f\u503c\u5f97\u4e86<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7408\u670801\u65e5 10:39 \u8d5e \u8bc4\u8bba<\/p><p>\u5f85\u673a\u65f6\u95f4\uff1a8000\u6beb\u5b89\u4e0d\u6253\u6e38\u620f\u597d\u51e0\u5929\u4e0d\u7528\u5145\u7535\uff0c\u5907\u7528\u673a\u786e\u5b9e\u4e0d\u9519<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7408\u670801\u65e5 03:36 \u8d5e \u8bc4\u8bba<\/p><p>\u624b\u673a\u662f\u975e\u5e38\u559c\u6b22\u7684\uff0c\u4e4b\u524d\u6709\u4e70\u8fc7\u5bb9\u6613\u7684\u54c1\u724c\u7684\u624b\u673a\u554a\uff0c\u5c4f\u5e55\u5237\u65b0\u7387\u4e5f\u662f\u591f\u7528\u7684\uff0c\u6709\u5feb\u5145\u529f\u80fd\u6444\u50cf\u5934\u6210\u6548\u7684\u6548\u679c\u4e5f\u662f\u975e\u5e38\u68d2\u7684\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7407\u670828\u65e5 11:42 \u8d5e \u8bc4\u8bba<\/p><p>\u4e70\u4e86\u4e00\u4e2a\u6708\u5de6\u53f3\u5c4f\u5e55\u5c31\u788e\u4e86\uff0c\u4e0d\u8db3\u4e00\u7c73\u7684\u4f4d\u7f6e\u8dcc\u843d\u5c31\u6454\u5f97\u7a00\u788e\uff0c\u624b\u673a\u6ca1\u6709\u5b89\u88c5\u4efb\u4f55\u6e38\u620f\uff0c\u6709\u65f6\u5019\u542c\u6b4c\u8fd8\u80fd\u7ed9\u6211\u5361\u51fa\u53bb\uff0c\u8fd9\u4e2a\u624b\u673a\u53ea\u6709\u7eed\u822a\u53ef\u4ee5\uff0c\u522b\u7684\u662f\u6211\u7528\u8fc7\u7684\u6700\u5dee\u7684\u4e00\u6b3e\u624b\u673a\uff0c\u8d28\u91cf\u8d28\u91cf\u4e0d\u884c\uff0c\u521a\u4e70\u7684\u624b\u673a\u7528\u7740\u8fd8\u5361<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7407\u670828\u65e5 12:26 1\u8d5e 2\u6761\u8bc4\u8bba<\/p><p>\u521a\u597d\u6253\u6298\u6bd4\u5b9e\u4f53\u5e97\u4fbf\u5b9c100\u591a200\u5757\u94b1\uff0c\u4e00\u76f4\u559c\u6b22\u8fd9\u4e2a\u624b\u673a\uff0c\u4e3b\u8981\u662f\u5c4f\u5e55\u591f\u5927\uff0c\u6e05\u6670\uff0c\u6700\u4e3b\u8981\u8fd8\u662f\u8d85\u5927\u7684\u7535\u6c60\uff0c\u57fa\u672c\u4e0a\u5145\u6ee1\u4e24\u5929\u90fd\u4e0d\u7528\u5145\u7535\uff0c\u5728\u4e0d\u6253\u6e38\u620f\u7684\u60c5\u51b5\u4e0b\uff0c\u6b63\u5e38\u4f7f\u7528\u4e09\u5929\u8d85\u5927\u7535\u6c60\uff0c\u62cd\u7167\u7279\u522b\u6e05\u6670\uff0c\u611f\u89c9\u8ddf\u56db\u4e94\u5343\u7684\u624b\u673a\u6ca1\u5565\u5dee\u522b\uff0c\u76ee\u524d\u7528\u4e86\u5341\u591a\u5929\uff0c\u611f\u89c9\u826f\u597d<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7407\u670824\u65e5 12:16 \u8d5e \u8bc4\u8bba<\/p><p>\u6536\u5230\u8d27\u51e0\u65e5\u540e\uff0c\u6362\u819c\u64e6\u4e86\u4e0b\u5c31\u6389\u8272\uff0c\u5916\u89c2\u8d28\u91cf\u592a\u5dee\u4e86\uff0c<\/p><p>\u53d1\u8868\u4e8e\uff1a2025\u5e7407\u670821\u65e5 12:16 \u8d5e \u8bc4\u8bba<\/p><p>\u67e5\u770b\u66f4\u591a \u6b63\u5728\u52a0\u8f7d\u4e2d...<\/p><p>### \u672c\u5730\u7ecf\u9500\u5546<\/p><p>\u5173\u95ed<\/p><p>- \u4e0a\u6d77<\/p><p>- \u8bf7\u9009\u62e9<\/p><p>- \u8bf7\u9009\u62e9<\/p><p>\u8be5\u5730\u533a\u6682\u65f6\u6ca1\u6709\u7ecf\u9500\u5546\u63d0\u4f9b\u6b64\u4ea7\u54c1<\/p><p>\u5e0c\u671b\u5728\u6b64\u63a8\u8350\uff1f<\/p><p>\u5f00\u5e97\u54a8\u8be2\u70ed\u7ebf\uff1a13051541041<\/p><p>\u53d1\u9001<\/p><p>zol\u4e70\u5bb6\u670d\u52a1\u53f7<\/p><p>\u4e70\u5bb6\u56de\u590d\u6162?<\/p><p>\u626b\u7801\u540e,\u5fae\u4fe1\u63a5\u6536\u5356\u5bb6\u56de\u590d<\/p><\/article><\/main><\/body><\/html>", "src_057": "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Snapshot src_057<\/title><\/head><body><div data-specaudit-banner='true' style='background:#f3f4f6;color:#111827;padding:10px 14px;font-size:12px;font-family:monospace;border-bottom:2px solid #9ca3af;'><strong>SpecAudit \u6eaf\u6e90\u5feb\u7167<\/strong> | ID: src_057 | URL: https://detail.zol.com.cn/2116/2115329/review.shtml#1 | \u6293\u53d6\u65f6\u95f4: 2026-12-06T05:30:52Z | SHA-256: 25ce61b5e3107c49...<\/div><main data-specaudit-content='true'><article><h1>Redmi K80(16GB/256GB)\u70b9\u8bc4 - ZOL\u4ea7\u54c1\u62a5\u4ef7 | \u624b\u673a<\/h1><p>ZOL\u4ea7\u54c1\u62a5\u4ef7 | \u624b\u673a<\/p><p>\u5168\u90e8\u5206\u7c7b<\/p><p># Redmi K80(16GB/256GB)\u70b9\u8bc4<\/p><p>\u7efc\u5408\u5f97\u5206<\/p><p>9.9\u5206<\/p><p>\u8fd9\u4ef7\u683c\uff0c\u7b80\u76f4\u9999\u7206\u4e86\uff0c\u6211\u89c9\u5f97\u63a5\u4e0b\u6765\u7684\u4e00\u52a0\u548c\u771f\u6211\u8fd9\u4e24\u5bb6\uff0c\u6015\u662f\u767d\u5fd9\u4e4e\u4e86\u30026550\u6beb\u5b89\u5927\u7535\u6c60\uff0c2k\u62a4\u773c\u5c4f\uff0c\u8d85\u58f0\u6ce2\u6307\u7eb9\uff0c\u53cb\u5546\u4e0d\u964d\u4ef7\uff0c\u62ff\u5934\u53bb\u6253\u554a\uff0c\u4f55\u51b5\uff0c\u4e00\u52a0\u548c\u771f\u6211\u7684\u56fd\u5185\u5e02\u573a\u4efd\u989d\u4e00\u76f4\u57281%\u5de6\u53f3\u5f98\u5f8a<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670827\u65e5 10:05 \u8d5e \u8bc4\u8bba<\/p><p>\u771f\u7684\u5f88\u671f\u5f85\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670825\u65e5 04:42 \u8d5e \u8bc4\u8bba<\/p><p>\u6628\u5929\u4e0b\u5355\uff0c\u4eca\u5929\u5c31\u6536\u5230\u624b\u673a\u4e86\uff0c\u771f\u673a\u6bd4\u56fe\u7247\u91cc\u7684\u6f02\u4eae\u591a\u4e86\uff0c\u624b\u63e1\u7684\u624b\u611f\u4e5f\u7279\u522b\u597d\uff0c\u6307\u7eb9\u89e3\u9501\u975e\u5e38\u8fc5\u901f\uff0c\u7b49\u4e86\u597d\u4e45\u7684k80\u4e0d\u8d1f\u4f17\u671b\uff01<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670828\u65e5 06:16 70\u8d5e \u8bc4\u8bba<\/p><p>\u8017\u7535\u60c5\u51b5\uff1a\u4e00\u822c \u5145\u7535\u901f\u5ea6\u5f88\u5feb\uff0c20-100\u51e0\u5206\u949f\u5c31\u6ee1\u4e86 \u3002<\/p><p>\u62cd\u7167\u6548\u679c\uff1a\u62cd\u7167\u6548\u679c\u4e0d\u9519\uff0c\u62cd\u7167\u6548\u679c\u4e5f\u5f88\u597d\uff0c\u62cd\u7167\u4e5f\u5f88\u6e05\u6670<\/p><p>\u6240\u8c13\u7684\u6e38\u620fAI\u52a9\u624b\u9e1f\u7528\u6ca1\u6709\uff0c\u4f9d\u6258\u7b54\u8fa9<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670830\u65e5 01:50 7\u8d5e \u8bc4\u8bba<\/p><p>\u5230\u624b\u5df2\u7ecf\u4f7f\u7528\u51e0\u5929\u4e86\uff0c\u76ee\u524d\u6ca1\u6709\u53d1\u73b0\u4ec0\u4e48\u95ee\u9898\uff0c\u6027\u80fd\u4e5f\u5f88\u68d2\uff0c\u611f\u89c9\u771f\u7684\u662f\u975e\u5e38\u4e1d\u6ed1\uff0c\u6027\u4ef7\u6bd4\u62c9\u6ee1\uff0c\u6210\u529f\u628a\u6211\u8fd9\u5c0f\u7c736\u7684\u9489\u5b50\u6237\u53d6\u6d88\u4e86\uff0c\u5e0c\u671bk80\u80fd\u518d\u521b\u8f89\u714c\uff0c\u8ba9\u6211\u6210\u4e3ak80\u7684\u9489\u5b50\u6237\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670801\u65e5 08:07 43\u8d5e \u8bc4\u8bba<\/p><p>\u6027\u80fd\u5f3a\u52b2\uff0c\u7cfb\u7edf\u6d41\u7545\u3002\u5b8c\u5168\u80fd\u6ee1\u8db3\u65e5\u5e38\u9700\u6c42\u3002\u5bf9\u5c0f\u7c73\u667a\u80fd\u5bb6\u5c45\u548c\u5c0f\u7c73\u6c7d\u8f66\u652f\u6301\u5f88\u597d\uff0c\u4eba\u8f66\u5bb6\u5168\u751f\u6001\u725b\uff01<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670802\u65e5 06:34 37\u8d5e \u8bc4\u8bba<\/p><p>\u665a\u4e0a\u4e0b\u5355\uff0c\u7b2c\u4e8c\u5929\u65e9\u4e0a\u5c31\u6536\u5230\u624b\u673a\u5566\uff0c\u6307\u7eb9\u89e3\u9501\u55d6\u55d6\u54d2\uff0c???<\/p><p>\u8fd0\u884c\u901f\u5ea6\uff1a\u8fd0\u884c\u901f\u5ea6\u8d85\u5feb\u554a<\/p><p>\u5f85\u673a\u65f6\u95f4\uff1a\u5f85\u673a\u65f6\u95f4\u8d85\u957f<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670801\u65e5 10:38 35\u8d5e \u8bc4\u8bba<\/p><p>\u65b0\u54c1\u53d1\u5e03\u7b2c\u4e00\u65f6\u95f4\u4e0b\u5355\uff0c\u6027\u4ef7\u6bd4\u6781\u9ad8\uff0c\u4e70\u4e86\u4e00\u84dd\u4e00\u7eff\uff0c\u8fd8\u6709\u5145\u7535\u5b9d\u8d60\u54c1\uff0c\u8fd9\u6b21\u6807\u51c6\u7248\u7684\u84dd\u8272\u4e5f\u4e0d\u9519\uff0c\u8d85\u58f0\u6ce2\u6307\u7eb9\uff0c\u62a4\u773c\u5c4f\uff0c\u5927\u7535\u6c60\u90fd\u662f\u4eae\u70b9<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670802\u65e5 12:37 24\u8d5e \u8bc4\u8bba<\/p><p>\u6628\u5929\u665a\u4e0a20.40\u5f00\u552e\uff0c20.44\u4e0b\u7684\u5355\uff0c\u5230\u624b\u5361\u9488\u5c31\u662f\u7528\u8fc7\u7684\u4e86\uff0c\u4f60\u8fd9\u4e0d\u5408\u9002\u5427<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670828\u65e5 02:53 17\u8d5e \u8bc4\u8bba<\/p><p>\u5916\u5f62\u5916\u89c2\uff1a\u5916\u89c2\u786e\u5b9e\u4e11\u51fa\u4e86\u5929\u9645\u2026\u2026<\/p><p>\u5c4f\u5e55\u97f3\u6548\uff1a\u4e00\u822c<\/p><p>\u62cd\u7167\u6548\u679c\uff1a\u626b\u7801\u7ea7\u522b<\/p><p>\u8fd0\u884c\u901f\u5ea6\uff1a\u8fd8\u53ef\u4ee5\u5427<\/p><p>\u5f85\u673a\u65f6\u95f4\uff1a6550\u7684\u7535\u6c60\u7eed\u822a\u786e\u5b9e\u662f\u548c5000\u7684K70\u5dee\u4e0d\u591a\uff0c\u4f60\u5c31\u8bf4\u8fd9\u7eed\u822a\u600e\u4e48\u6837\uff0c\u5230\u5e95\u662f\u7cfb\u7edf\u7684\u95ee\u9898\uff08\u8fd8\u662f6550\u8fd9\u5c31\u662f\u4e2a\u865a\u62df\u6570\u5b57\uff0c\u61c2\u5f97\u90fd\u61c2\uff09\uff0c<\/p><p>\u7eed\u822a\u95ee\u9898\uff0c\u662f\u5c0f\u7c73\u548c\u7ea2\u7c73\u7956\u4f20\u624b\u827a\u554a\uff0c\u4e00\u76f4\u6ca1\u6709\u597d\u8fc7\uff086550\u6beb\u5b89\u7684\u7535\u6c60?\uff0c\u7eed\u822a\u95ee\u9898\u8fd8\u662f\u6ca1\u6709\u89e3\u51b3\uff0c\u4e5f\u662f\u65e0\u8bed\u4e86\uff09<\/p><p>\u5176\u4ed6\u7279\u8272\uff1a\u6ca1\u6709\u7279\u8272\uff0c<\/p><p>\u6444\u50cf\u5934\u5706\u5f62\u7684\u4e0d\u5c45\u4e2d\u662f\u4ec0\u4e48\u8def\u5b50\uff08civi\u8fd9\u8bbe\u8ba1\u5c31\u6ca1\u5356\u51fa\u8fc7\u51e0\u53f0\uff0ck70\u5168\u7f51\u5356\u4e86\u591a\u5c11\u53f0\uff0c\u597d\u7684\u4e0d\u5ef6\u7eed\uff0c\u574f\u7684\u6301\u7eed\u4fdd\u7559\u2026\u2026\uff0c<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670829\u65e5 04:14 13\u8d5e \u8bc4\u8bba<\/p><p>\u624b\u673a\u70ed\u699c\u7b2c\u4e00\u6240\u4ee5\u9009\u62e9\u5b83\u3002\u6ca1\u60f3\u5230\u5145\u7b2c\u4e00\u6b21\u7535\u5c31\u53d1\u70ed\u679c\u65ad\u9000\u4e86\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670805\u65e5 01:05 13\u8d5e \u8bc4\u8bba<\/p><p>\u989c\u503c\u771f\u7684\u5f88\u9876\uff0c\u4ecek40pro+\u6362\u5230k80\u3002\u5927\u5bb9\u91cf\u6211\u7231\u4e86\uff0c\u6628\u5929\u73a9\u4e86\u4e00\u665a\u4e0a\u6e38\u620f\uff0c\u7535\u91cf\u7528\u4e8635%\u3002\u771f\u7684\u725b\u5e0c\u671b\u4e00\u5e74\u540e\u7535\u6c60\u4f9d\u7136\u9876\uff01\uff01\uff01<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670829\u65e5 08:56 15\u8d5e \u8bc4\u8bba<\/p><p>\u5c4f\u5e55\u97f3\u6548\uff1a\u5c4f\u5e55\u53d1\u7eff\u591c\u95f4\u4f7f\u7528\u6709\u626b\u5149\u5f71\u54cd\u4e00\u4f1a\u7eff\u4e00\u4f1a\u767d<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670830\u65e5 12:46 13\u8d5e \u8bc4\u8bba<\/p><p>\u4e00\u76f4\u7528\u5c0f\u7c73\u7684\uff0c\u53bb\u5e74\u4e70\u7684k60\uff0c\u4eca\u5e74\u521a\u8fc7\u4fdd\u4fee\u671f\u65c1\u8fb9\u5c31\u51fa\u73b0\u4e00\u9053\u7eff\u75d5\uff0c\u53bb\u6362\u5c4f\u8981\u6211599\uff0c\u7b49\u4e86\u5927\u534a\u5e74\u624d\u4e70\uff0c\u80af\u5b9a\u662f\u4e70\u5230\u4e8c\u624b\u9000\u6362\u673a\u4e86\uff0c\u8fd9\u6b21\u6211\u62a2\u9996\u53d1\uff0c\u6211\u5c31\u4e0d\u4fe1\u6211\u8fd8\u8fd9\u4e48\u5012\u9709\uff0c<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670829\u65e5 11:25 10\u8d5e \u8bc4\u8bba<\/p><p>\u90fd\u6ca1\u73a9 \u624b\u673a\u4e00\u4f1a\u513f\u5c31\u53d1\u70eb \u4ec0\u4e48\u79fb\u52a8\u7248 \u4f60\u4e70\u7684\u65f6\u5019\u4e0a\u9762\u5df2\u6ca1\u6709\u5199 \u8fd8\u4e0d\u7406\u4eba\u4ec0\u4e48\u610f\u601d<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670804\u65e5 09:41 7\u8d5e \u8bc4\u8bba<\/p><p>\u62ff\u5230k80\u7b2c\u4e00\u611f\u89c9\u5c31\u662f\u975e\u5e38\u8f7b \u89e3\u653e\u53cc\u624b\u4e86\u8f7b\u4fbf \u624b\u611f\u4e5f\u975e\u5e38\u4e0d\u9519 \u989c\u8272\u662f\u6bd4\u8f83\u9ad8\u7ea7\u4f4e\u8c03\u7684 \u4f7f\u7528\u8d77\u6765\u975e\u5e38\u4e1d\u6ed1 \u503c\u5f97\u5165\u624b<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670828\u65e5 09:59 9\u8d5e \u8bc4\u8bba<\/p><p>\u7535\u6c60\u786e\u5b9e\u5927\u4e86\uff0c\u6b63\u9762\u770b\u7740\u8ddfK70\u533a\u522b\u4e0d\u5927\uff0c\u76ee\u524d\u633a\u597d\u7528\u7684<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670802\u65e5 09:00 8\u8d5e \u8bc4\u8bba<\/p><p>\u5916\u89c2\u4e0d\u9519\uff0c\u91d1\u5c5e\u8fb9\u6846\uff0c\u73bb\u7483\u540e\u76d6\uff0c2k\u5c4f\u5e55\uff0c\u8d85\u58f0\u6ce2\u6307\u7eb9\uff0c6550ma\u5927\u7535\u6c60\uff0c\u7efc\u5408\u6765\u8bb2\u8fd9\u4e2a\u4ef7\u4f4d\u8fd1\u4e4e\u5b8c\u7f8e\u7684\u914d\u7f6e\uff0c\u81f3\u4e8e\u4f7f\u7528\u4f53\u9a8c\u5230\u65f6\u5019\u518d\u6765\u8ffd\u8bc4\u4ef7\uff01<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670829\u65e5 10:31 8\u8d5e \u8bc4\u8bba<\/p><p>\u5916\u5f62\u5916\u89c2\uff1a\u597d\u770b\uff0c\u8d28\u611f\u5f88\u4e0d\u9519<\/p><p>\u62cd\u7167\u6548\u679c\uff1a\u6e05\u6670\u7684\uff0c\u6444\u50cf\u5934\u7684\u8bbe\u8ba1\u4e5f\u611f\u89c9\u4e0d\u9519<\/p><p>\u8fd0\u884c\u901f\u5ea6\uff1a\u53ef\u4ee5\uff0c\u76ee\u524d\u73a9\u738b\u8005 CF\u90fd\u8fd0\u884c\u6d41\u7a0b\u5b8c\u7f8e120\u9488\uff0c\u5c4f\u5e55\u4f53\u9a8c\u4e5f\u597d<\/p><p>\u5176\u4ed6\u7279\u8272\uff1a\u8fd9\u4e2a\u84dd\u8272\u633a\u597d\u770b\u7684\uff0c\u8fd8\u6bd4\u8f83\u9ad8\u7ea7<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7411\u670828\u65e5 08:52 8\u8d5e \u8bc4\u8bba<\/p><p>\u5916\u89c2\u8bbe\u8ba1\u7cbe\u7f8e\u7edd\u4f26\uff0c\u7684\u673a\u8eab\u65f6\u5c1a\u5927\u6c14\uff0c\u8d28\u611f\u8d85\u68d2\uff0c\u62ff\u5728\u624b\u91cc\u5927\u5c0f\u6b63\u5408\u9002\uff0c\u8f7b\u8584\u4fbf\u643a\u3002\u5c4f\u5e55\u663e\u793a\u6548\u679c\u60ca\u8273\uff0c\u8272\u5f69\u9c9c\u8273\u4e30\u5bcc\uff0c\u6e05\u6670\u5ea6\u8d85\u9ad8\uff0c\u65e0\u8bba\u662f\u770b\u89c6\u9891\u3001\u73a9\u6e38\u620f\u8fd8\u662f\u6d4f\u89c8\u7f51\u9875\u90fd\u80fd\u7ed9\u6211\u5e26\u6765\u6c89\u6d78\u5f0f\u7684\u89c6\u89c9\u4eab\u53d7\u3002<\/p><p>\u53d1\u8868\u4e8e\uff1a2024\u5e7412\u670814\u65e5 10:15 \u8d5e \u8bc4\u8bba<\/p><p>\u67e5\u770b\u66f4\u591a \u6b63\u5728\u52a0\u8f7d\u4e2d...<\/p><p>### \u672c\u5730\u7ecf\u9500\u5546<\/p><p>\u5173\u95ed<\/p><p>- \u8bf7\u9009\u62e9<\/p><p>- \u8bf7\u9009\u62e9<\/p><p>- \u8bf7\u9009\u62e9<\/p><p>\u8be5\u5730\u533a\u6682\u65f6\u6ca1\u6709\u7ecf\u9500\u5546\u63d0\u4f9b\u6b64\u4ea7\u54c1<\/p><p>\u5e0c\u671b\u5728\u6b64\u63a8\u8350\uff1f<\/p><p>\u5f00\u5e97\u54a8\u8be2\u70ed\u7ebf\uff1a13051541041<\/p><p>\u53d1\u9001<\/p><p>zol\u4e70\u5bb6\u670d\u52a1\u53f7<\/p><p>\u4e70\u5bb6\u56de\u590d\u6162?<\/p><p>\u626b\u7801\u540e,\u5fae\u4fe1\u63a5\u6536\u5356\u5bb6\u56de\u590d<\/p><\/article><\/main><\/body><\/html>"};function highlightInSnapshot(quoteText) {
+        const frame = document.getElementById("snapshot-frame");
+        if (!frame) return;
+        const doc = frame.contentDocument;
+        if (!doc || !doc.body) return;
+        const win = doc.defaultView;
+        if (win && win.CSS && win.CSS.highlights) {
+          win.CSS.highlights.clear();
+        }
+        doc.querySelectorAll("mark[data-specaudit-hl]").forEach((el) => {
+          el.replaceWith(doc.createTextNode(el.textContent || ""));
+        });
+        const needle = (quoteText || "").trim();
+        if (!needle) return;
+
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        let node;
+        let targetRange = null;
+        while ((node = walker.nextNode())) {
+          const idx = (node.nodeValue || "").indexOf(needle);
+          if (idx >= 0) {
+            const range = doc.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + needle.length);
+            targetRange = range;
+            break;
+          }
+        }
+        if (!targetRange) {
+          const compactNeedle = needle.replace(/\s+/g, "");
+          const walker2 = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+          let node2;
+          while ((node2 = walker2.nextNode())) {
+            const val = node2.nodeValue || "";
+            if (compactNeedle && val.replace(/\s+/g, "").includes(compactNeedle)) {
+              const range = doc.createRange();
+              range.selectNodeContents(node2);
+              targetRange = range;
+              break;
+            }
+          }
+        }
+        if (!targetRange) return;
+
+        try {
+          if (win && win.CSS && win.CSS.highlights && typeof win.Highlight === "function") {
+            win.CSS.highlights.set("specaudit-evidence", new win.Highlight(targetRange));
+            const styleId = "specaudit-hl-style";
+            if (!doc.getElementById(styleId)) {
+              const st = doc.createElement("style");
+              st.id = styleId;
+              st.textContent = "::highlight(specaudit-evidence){background-color:#FEF08A;color:#14243A;} mark[data-specaudit-hl]{background:#FEF08A;color:#14243A;padding:1px 3px;border-radius:3px;}";
+              doc.head.appendChild(st);
+            }
+          } else {
+            const mark = doc.createElement("mark");
+            mark.setAttribute("data-specaudit-hl", "true");
+            mark.style.cssText = "background:#FEF08A;color:#14243A;padding:1px 3px;border-radius:3px;";
+            targetRange.surroundContents(mark);
+          }
+          const el = targetRange.startContainer.parentElement;
+          if (el && el.scrollIntoView) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        } catch (_err) {
+          // Cross-element range fallback
+        }
+      }
+
+
+document.querySelectorAll(".article-src-jump").forEach(btn=>btn.onclick=()=>{
+ const frame=document.getElementById("snapshot-frame");
+ const quote=btn.dataset.quote;
+ document.getElementById("quote").textContent=btn.dataset.src+" · "+quote;
+ document.querySelector("dialog").showModal();
+ frame.onload=()=>highlightInSnapshot(quote);
+ frame.srcdoc=snapshots[btn.dataset.src];
+});
+</script></body></html>

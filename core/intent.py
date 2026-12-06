@@ -82,6 +82,82 @@ _PRICE_BAND_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CONCEPT_SKU_MARKERS = (
+    "暂定",
+    "待定",
+    "待定义",
+    "未定",
+    "概念",
+    "拟立项",
+    "规划",
+    "新机",
+    "新品",
+    "工程机",
+    "原型",
+    "未命名",
+    "待推导",
+    "未知",
+    "假想",
+    "目标机型",
+    "无特定本品",
+    "internal_",
+)
+
+_KNOWN_COMMERCIAL_BRAND_RE = re.compile(
+    r"(?:apple|iphone|xiaomi|小米|redmi|红米|oppo|find\b|reno\b|oneplus|一加|"
+    r"realme|真我|vivo|iqoo|huawei|华为|mate\b|pura\b|nova\s*\d|honor|荣耀|"
+    r"magic\b|samsung|三星|galaxy|meizu|魅族|nubia|努比亚|红魔|moto|motorola|"
+    r"sony|google|pixel|nothing|phone[abc]\b)",
+    re.IGNORECASE,
+)
+
+_EXPLORE_SPEC_CONTEXT_TOKENS = (
+    "确定新品",
+    "确定参数",
+    "确定配置",
+    "探索新品",
+    "探索参数",
+    "无法确定",
+    "未确定",
+    "还没定",
+    "不知道什么配置",
+    "反推",
+    "推导参数",
+    "定义新品",
+    "新品定义",
+    "做什么配置",
+    "立项",
+)
+
+
+def is_hypothetical_concept_sku(
+    sku_name: str,
+    *,
+    role: str = "",
+    scenario: str = "",
+    our_product: str = "",
+    context_text: str = "",
+) -> bool:
+    """Return True if ``sku_name`` represents an unreleased/undetermined concept product rather than a real competitor."""
+    clean = " ".join(str(sku_name or "").split())
+    if not clean:
+        return True
+    low = clean.lower()
+    if any(marker in low for marker in _CONCEPT_SKU_MARKERS):
+        return True
+    if role == "待推导新品目标":
+        return True
+    if _KNOWN_COMMERCIAL_BRAND_RE.search(clean) is None:
+        ctx_low = str(context_text or "").lower()
+        our_low = " ".join(str(our_product or "").lower().split())
+        if (
+            scenario == "new_product_pitch"
+            or any(tok in ctx_low for tok in _EXPLORE_SPEC_CONTEXT_TOKENS)
+            or (our_low and low == our_low)
+        ):
+            return True
+    return False
+
 
 def _extract_target_market(text: str, existing: Optional[str] = None) -> str:
     if existing and str(existing).strip():
@@ -122,7 +198,26 @@ def _infer_scenario(text: str, explicit: Optional[str] = None) -> Optional[Resea
     if explicit in {"feature_launch", "new_product_pitch", "post_launch_review"}:
         return cast(ResearchScenario, explicit)
     lowered = text.lower()
-    if any(tok in lowered for tok in ("立项", "新机", "策划", "kano", "new_product_pitch", "新品定义")):
+    if any(
+        tok in lowered
+        for tok in (
+            "立项",
+            "新机",
+            "新品",
+            "策划",
+            "kano",
+            "new_product_pitch",
+            "新品定义",
+            "产品定义",
+            "确定参数",
+            "确定配置",
+            "探索参数",
+            "反推",
+            "选型",
+            "做什么配置",
+            "参数定义",
+        )
+    ):
         return "new_product_pitch"
     if any(tok in lowered for tok in ("复盘", "上市后", "表现不佳", "差评", "post_launch", "投诉", "口碑下滑")):
         return "post_launch_review"
@@ -220,15 +315,31 @@ def _heuristic_intent(
         if hint and hint not in extracted_models:
             extracted_models.append(hint)
 
-    our_product = existing_brief.get("our_product") or (extracted_models[0] if extracted_models else None)
-    if our_product and our_product not in extracted_models:
-        extracted_models.insert(0, str(our_product))
-
     scenario = _infer_scenario(text, existing_brief.get("scenario"))
     target_market = _extract_target_market(text, existing_brief.get("target_market"))
     target_users = str(existing_brief.get("target_users") or "主流换机用户")
     audience = str(existing_brief.get("audience") or "产品评审会（PM / MI）")
     constraints = list(existing_brief.get("constraints") or [])
+
+    our_product = existing_brief.get("our_product")
+    if not our_product:
+        if scenario == "new_product_pitch" and (
+            any(tok in lowered for tok in _EXPLORE_SPEC_CONTEXT_TOKENS) or not extracted_models
+        ):
+            our_product = f"{target_market}待定义新品"
+        elif extracted_models:
+            our_product = extracted_models[0]
+        elif scenario == "new_product_pitch":
+            our_product = f"{target_market}待定义新品"
+
+    if our_product and not is_hypothetical_concept_sku(
+        str(our_product),
+        scenario=str(scenario or ""),
+        our_product=str(our_product),
+        context_text=text,
+    ):
+        if our_product not in extracted_models:
+            extracted_models.insert(0, str(our_product))
 
     focus_metrics: List[str] = []
     for label, tokens in (
@@ -374,14 +485,40 @@ def recognize_and_rewrite_intent(
             )
             provider = str(payload.pop("_provider", client.active_provider))
             reasoning_txt = str(payload.pop("_reasoning_content", "") or "")
+            raw_scen = payload.get("scenario")
+            if raw_scen is not None and str(raw_scen).strip():
+                norm_scen = normalize_scenario(str(raw_scen))
+                resolved_scenario: Any = norm_scen if norm_scen is not None else raw_scen
+            else:
+                resolved_scenario = _infer_scenario(raw_request, brief_ctx.get("scenario"))
+            resolved_market = _extract_target_market(
+                raw_request,
+                str(payload.get("target_market") or brief_ctx.get("target_market") or ""),
+            )
+            resolved_our = payload.get("our_product") or brief_ctx.get("our_product")
+            if resolved_scenario == "new_product_pitch" and not resolved_our:
+                resolved_our = f"{resolved_market}待定义新品"
+
             merged_skus = list(payload.get("candidate_skus") or [])
             for hint in candidate_skus_hint or []:
                 if hint and hint not in merged_skus:
                     merged_skus.append(hint)
-            if brief_ctx.get("our_product") and not payload.get("our_product"):
-                payload["our_product"] = brief_ctx["our_product"]
-            if brief_ctx.get("scenario") and not payload.get("scenario"):
-                payload["scenario"] = brief_ctx["scenario"]
+            real_merged = [
+                str(s)
+                for s in merged_skus
+                if str(s).strip()
+                and not is_hypothetical_concept_sku(
+                    str(s),
+                    scenario=str(resolved_scenario or ""),
+                    our_product=str(resolved_our or ""),
+                    context_text=raw_request,
+                )
+            ]
+            if real_merged:
+                merged_skus = real_merged
+
+            payload["our_product"] = resolved_our
+            payload["scenario"] = resolved_scenario
             if brief_ctx.get("core_decision") and not payload.get("core_decision"):
                 payload["core_decision"] = brief_ctx["core_decision"]
 
@@ -393,6 +530,8 @@ def recognize_and_rewrite_intent(
             ]
             sanitized_questions: List[ClarificationQuestion] = []
             for q in questions:
+                if resolved_scenario == "new_product_pitch" and q.field == "our_product" and resolved_our:
+                    continue
                 clean_opts = [
                     opt
                     for opt in q.options
@@ -431,24 +570,23 @@ def recognize_and_rewrite_intent(
                     )
                 sanitized_questions.append(q)
             questions = sanitized_questions
-            resolved_market = _extract_target_market(
-                raw_request,
-                str(payload.get("target_market") or brief_ctx.get("target_market") or ""),
-            )
             rewritten = str(payload.get("rewritten_prompt") or "").strip()
             if not rewritten:
                 rewritten = build_rewritten_prompt(
                     raw_request=raw_request,
-                    our_product=payload.get("our_product"),
-                    scenario=payload.get("scenario"),
+                    our_product=resolved_our,
+                    scenario=resolved_scenario,
                     core_decision=payload.get("core_decision"),
                     candidate_skus=merged_skus,
                     target_market=resolved_market,
                     focus_metrics=list(payload.get("focus_metrics") or []),
                 )
+            needs_clarify = bool(payload.get("needs_clarification", False))
+            if resolved_scenario == "new_product_pitch" and resolved_our and not questions:
+                needs_clarify = False
             return IntentRecognitionResult(
-                our_product=payload.get("our_product"),
-                scenario=payload.get("scenario"),
+                our_product=resolved_our,
+                scenario=resolved_scenario,
                 core_decision=payload.get("core_decision"),
                 target_market=resolved_market,
                 target_users=str(payload.get("target_users") or brief_ctx.get("target_users") or "主流换机用户"),
@@ -457,7 +595,7 @@ def recognize_and_rewrite_intent(
                 focus_metrics=list(payload.get("focus_metrics") or []),
                 constraints=list(payload.get("constraints") or brief_ctx.get("constraints") or []),
                 rewritten_prompt=rewritten,
-                needs_clarification=bool(payload.get("needs_clarification", False)),
+                needs_clarification=needs_clarify,
                 clarification_reason=str(payload.get("clarification_reason") or ""),
                 clarification_questions=questions,
                 confidence=float(payload.get("confidence") or 0.9),
@@ -544,13 +682,21 @@ def assign_scenario_candidate_skus(
             deduped.append(name)
 
     anchor_low = " ".join((our_product or "").lower().split())
+    any_anchor_matched = bool(anchor_low) and any(
+        (
+            s.lower() == anchor_low
+            or s.lower().endswith(" " + anchor_low)
+            or anchor_low.endswith(" " + s.lower())
+        )
+        for s in deduped
+    )
     entries: List[Dict[str, str]] = []
     for idx, sku in enumerate(deduped):
         sku_low = sku.lower()
-        is_anchor = idx == 0 or (
-            bool(anchor_low)
-            and (sku_low == anchor_low or sku_low.endswith(" " + anchor_low) or anchor_low.endswith(" " + sku_low))
+        exact_anchor = bool(anchor_low) and (
+            sku_low == anchor_low or sku_low.endswith(" " + anchor_low) or anchor_low.endswith(" " + sku_low)
         )
+        is_anchor = exact_anchor if scenario == "new_product_pitch" else (idx == 0 or exact_anchor)
         if scenario == "new_product_pitch":
             if is_anchor:
                 entries.append(
@@ -560,12 +706,20 @@ def assign_scenario_candidate_skus(
                         "selection_reason": "作为拟立项产品在目标价位带内的价格与核心参数立项基线。",
                     }
                 )
-            elif idx == 1:
+            elif idx == 0 or (any_anchor_matched and idx == 1):
                 entries.append(
                     {
                         "sku_name": sku,
                         "role": "同价位现用替代主力",
                         "selection_reason": "代表目标用户当前优先选购的同价位主力替代机型，用于识别 Kano 基本项门槛。",
+                    }
+                )
+            elif not any_anchor_matched and idx == 1:
+                entries.append(
+                    {
+                        "sku_name": sku,
+                        "role": "核心体验对标标杆",
+                        "selection_reason": "同价位高关注度主力竞品，用于横向拆解续航、屏幕与定价取舍。",
                     }
                 )
             else:

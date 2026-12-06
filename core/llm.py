@@ -21,6 +21,20 @@ _STREAM_HANDLER: ContextVar[Optional[Callable[[Dict[str, Any]], None]]] = Contex
     "_STREAM_HANDLER", default=None
 )
 
+CHINESE_COT_INSTRUCTION = (
+    "【思维链语言规范】若模型开启内部思考推演（reasoning_content / thinking），"
+    "必须全程使用自然流畅的简体中文进行思考分析，严禁使用英文输出思考过程。"
+)
+
+
+def _with_chinese_cot_rule(system_prompt: str) -> str:
+    base = str(system_prompt or "")
+    if "思维链语言规范" in base:
+        return base
+    if not base.strip():
+        return CHINESE_COT_INSTRUCTION
+    return f"{base.rstrip()}\n\n{CHINESE_COT_INSTRUCTION}"
+
 
 @contextmanager
 def llm_stream_context(handler: Optional[Callable[[Dict[str, Any]], None]]) -> Iterator[None]:
@@ -175,7 +189,12 @@ class StructuredLLMClient:
         raise LLMUnavailableError(f"Unsupported LLM provider: {provider}")
 
     def _build_http_client(self) -> httpx.Client:
-        kwargs: Dict[str, Any] = {"timeout": self.config.timeout_seconds}
+        timeout: Any = (
+            httpx.Timeout(connect=15.0, read=180.0, write=30.0, pool=15.0)
+            if self.config.timeout_seconds > 120.0
+            else self.config.timeout_seconds
+        )
+        kwargs: Dict[str, Any] = {"timeout": timeout}
         if self.transport is not None:
             kwargs["transport"] = self.transport
         return httpx.Client(**kwargs)
@@ -302,7 +321,7 @@ class StructuredLLMClient:
             "temperature": temperature,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": _with_chinese_cot_rule(system_prompt)},
                 {"role": "user", "content": user_prompt},
             ],
         }
@@ -352,11 +371,24 @@ class StructuredLLMClient:
         if provider != "openai":
             raise LLMUnavailableError(f"当前自主工具调用模式需要 OpenAI 兼容接口（当前为 {provider}）。")
 
+        patched_messages: List[Dict[str, Any]] = []
+        injected_sys = False
+        for msg in messages:
+            if not injected_sys and isinstance(msg, dict) and msg.get("role") == "system":
+                patched_messages.append(
+                    {**msg, "content": _with_chinese_cot_rule(str(msg.get("content") or ""))}
+                )
+                injected_sys = True
+            else:
+                patched_messages.append(msg)
+        if not injected_sys:
+            patched_messages.insert(0, {"role": "system", "content": CHINESE_COT_INSTRUCTION})
+
         url = f"{self.config.openai_base_url}/chat/completions"
         payload: Dict[str, Any] = {
             "model": self.config.openai_model,
             "temperature": temperature,
-            "messages": messages,
+            "messages": patched_messages,
         }
         if tools:
             payload["tools"] = tools

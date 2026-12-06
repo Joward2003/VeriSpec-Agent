@@ -28,6 +28,7 @@ from core.intent import (
     _extract_models,
     assign_scenario_candidate_skus,
     build_scenario_sub_questions,
+    is_hypothetical_concept_sku,
 )
 from core.llm import StructuredLLMClient, llm_stream_context
 from core.memory import LangGraphMemoryStore
@@ -623,7 +624,74 @@ _WEB_UI_HTML = """<!doctype html>
     }
     details.trace-panel > summary::-webkit-details-marker { display: none; }
     details.trace-panel[open] > summary { border-bottom: 1px solid var(--border); background: #F1F5F9; }
-    .trace-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .trace-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+    @keyframes verispecSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .mini-spin {
+      width: 10px; height: 10px; border-radius: 999px;
+      border: 1.5px solid #93C5FD; border-top-color: var(--cobalt);
+      display: inline-block; animation: verispecSpin 0.8s linear infinite;
+    }
+    details.trace-step-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    details.trace-step-card[data-status="running"] {
+      border-color: #93C5FD;
+      box-shadow: 0 0 0 2px rgba(36, 89, 200, 0.08);
+    }
+    details.trace-step-card[data-status="error"] {
+      border-color: #FCA5A5;
+    }
+    details.trace-step-card > summary.trace-step-summary {
+      cursor: pointer;
+      padding: 8px 11px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+      list-style: none;
+    }
+    details.trace-step-card > summary.trace-step-summary::-webkit-details-marker { display: none; }
+    details.trace-step-card > summary.trace-step-summary:hover { background: #F8FAFC; }
+    .trace-summary-left {
+      display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto;
+    }
+    .trace-summary-right {
+      display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+    }
+    .trace-status-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; flex-shrink: 0;
+    }
+    .trace-status-pill.running { background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; }
+    .trace-status-pill.success { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+    .trace-status-pill.error { background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; }
+    .trace-cmd-inline {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; font-weight: 500; color: var(--muted);
+      background: #F1F5F9; padding: 1px 6px; border-radius: 4px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px;
+    }
+    .trace-chevron { font-size: 11px; color: var(--muted); transition: transform 0.15s ease; }
+    details.trace-step-card[open] .trace-chevron { transform: rotate(180deg); }
+    .trace-step-detail {
+      padding: 9px 11px; border-top: 1px solid var(--border); background: #F8FAFC;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .trace-term-label {
+      font-size: 11px; font-weight: 700; color: var(--muted);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 3px;
+    }
     .trace-step {
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -642,13 +710,13 @@ _WEB_UI_HTML = """<!doctype html>
     .trace-badge.python { background: #FEF3C7; color: #B45309; border-color: #FDE68A; }
     .trace-badge.reasoning { background: #F5F3FF; color: #6D28D9; border-color: #DDD6FE; }
     .trace-code, .trace-output {
-      margin: 6px 0 0; padding: 8px 10px; border-radius: 6px;
+      margin: 0; padding: 8px 10px; border-radius: 6px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
       max-height: 260px; overflow: auto;
     }
     .trace-code { background: #0F172A; color: #E2E8F0; }
-    .trace-output { background: #F8FAFC; color: #334155; border: 1px solid var(--border); }
+    .trace-output { background: #FFFFFF; color: #334155; border: 1px solid var(--border); }
     .error-box {
       padding: 12px 14px; border-radius: 9px;
       background: var(--red-bg); border: 1px solid var(--red-bd);
@@ -923,6 +991,7 @@ _WEB_UI_HTML = """<!doctype html>
   <script>
     const SCENARIO_ZH = {
       feature_launch: "功能上线",
+      new_product_pitch: "新品立项",
       new_product_planning: "新品立项",
       post_launch_review: "上市后复盘",
       "功能上线": "功能上线",
@@ -1249,39 +1318,77 @@ _WEB_UI_HTML = """<!doctype html>
       scrollChatBottom();
     }
 
-    function renderTraceRowsHtml(trace) {
+    function renderTraceRowsHtml(trace, opts) {
       const items = Array.isArray(trace) ? trace : [];
+      const options = opts || {};
+      const isLive = Boolean(options.isLive);
+      const openMap = options.openMap || null;
       const stepLabels = {
-        reasoning: "思考过程",
-        python: "数据处理代码",
-        shell: "文件核查指令",
-        web_search: "全网检索",
-        fetch_url: "网页正文抓取",
-        save_specs: "参数核实入库",
+        reasoning: "思考推演",
+        python: "Python 代码",
+        shell: "CLI 命令",
+        web_search: "联网检索",
+        fetch_url: "网页抓取",
+        save_specs: "参数入库",
         finish_research: "研究盘点",
+        worksheet_calc: "量化核算",
         manual_supplement: "人工补足",
         manual_choice: "人工决策"
       };
-      return items.map((it) => {
+      return items.map((it, idx) => {
         const stType = it.step_type || it.tool_name || "tool";
+        const stepId = String(it.step_id || `idx_${idx}`);
         const badgeCls = ["python", "shell", "reasoning"].includes(stType) ? stType : "";
         const label = stepLabels[stType] || stType;
-        const cmdOrCode = it.code || it.command || (it.tool_args && Object.keys(it.tool_args).length ? JSON.stringify(it.tool_args, null, 2) : "");
-        const outTxt = [it.stdout, it.stderr ? `[stderr]\\n${it.stderr}` : ""].filter(Boolean).join("\\n");
+        const stepStatus = it.status || ((it.exit_code != null && Number(it.exit_code) !== 0) ? "error" : "success");
+        const isOpen = (openMap && stepId && openMap.has(stepId))
+          ? Boolean(openMap.get(stepId))
+          : (isLive
+              ? (stepStatus === "running" || stepStatus === "error" || idx === items.length - 1)
+              : (stepStatus === "error"));
+
+        let statusPill = '<span class="trace-status-pill success">成功</span>';
+        if (stepStatus === "running") {
+          statusPill = '<span class="trace-status-pill running"><span class="mini-spin"></span>执行中</span>';
+        } else if (stepStatus === "error") {
+          const codeTxt = it.exit_code != null ? ` (exit ${escapeHtml(it.exit_code)})` : "";
+          statusPill = `<span class="trace-status-pill error">失败${codeTxt}</span>`;
+        }
+
+        const cmdOrCode = [it.command, it.code].filter(Boolean).join("\\n\\n")
+          || (it.tool_args && Object.keys(it.tool_args).length ? JSON.stringify(it.tool_args, null, 2) : "");
+        const inlineCmd = (it.command || it.code || "").split(/\\r?\\n/).map((s) => s.trim()).find(Boolean) || "";
+        const rawOut = it.terminal_log || it.stdout || "";
+        const errOut = it.stderr ? `[stderr]\\n${it.stderr}` : "";
+        const termCombined = [rawOut, errOut].filter(Boolean).join("\\n\\n");
+        const termStatusTxt = stepStatus === "running"
+          ? "RUNNING"
+          : (stepStatus === "error"
+              ? `FAILED · exit_code=${it.exit_code != null ? it.exit_code : 1}`
+              : "SUCCESS · exit_code=0");
+        const showTermBlock = stType !== "reasoning" && (Boolean(termCombined) || stepStatus === "running" || Boolean(cmdOrCode));
+
         return `
-          <div class="trace-step">
-            <div class="trace-step-hd">
-              <span>${escapeHtml(it.title || label)}</span>
-              <span style="display:inline-flex;align-items:center;gap:6px;">
+          <details class="trace-step-card" data-step-id="${escapeHtml(stepId)}" data-status="${escapeHtml(stepStatus)}" ${isOpen ? "open" : ""}>
+            <summary class="trace-step-summary">
+              <div class="trace-summary-left">
+                ${statusPill}
                 <span class="trace-badge ${badgeCls}">${escapeHtml(label)}</span>
-                ${it.round && Number(it.round) < 90 ? `<span class="sub-muted">第 ${escapeHtml(it.round)} 轮</span>` : ""}
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.title || label)}</span>
+                ${inlineCmd ? `<code class="trace-cmd-inline">${escapeHtml(inlineCmd)}</code>` : ""}
+              </div>
+              <div class="trace-summary-right">
+                ${it.round && Number(it.round) > 0 && Number(it.round) < 90 ? `<span class="sub-muted">第 ${escapeHtml(it.round)} 轮</span>` : ""}
                 ${it.duration_ms ? `<span class="sub-muted tabular">${escapeHtml(it.duration_ms)}ms</span>` : ""}
-              </span>
+                <span class="trace-chevron">▾</span>
+              </div>
+            </summary>
+            <div class="trace-step-detail">
+              ${it.reasoning_content ? `<div style="font-size:12.5px;line-height:1.65;color:#4C1D95;background:#FAF5FF;padding:8px 10px;border-radius:6px;white-space:pre-wrap;">${escapeHtml(it.reasoning_content)}</div>` : ""}
+              ${cmdOrCode ? `<div><div class="trace-term-label"><span>执行的命令 / 代码</span></div><pre class="trace-code">${escapeHtml(cmdOrCode)}</pre></div>` : ""}
+              ${showTermBlock ? `<div><div class="trace-term-label"><span>终端执行输出</span><span class="mono">${escapeHtml(termStatusTxt)}</span></div><pre class="trace-output">${escapeHtml(termCombined || (stepStatus === "running" ? "正在执行中，等待终端输出…" : "(执行成功，无额外标准输出)"))}</pre></div>` : ""}
             </div>
-            ${it.reasoning_content ? `<div style="font-size:12.5px;line-height:1.65;color:#4C1D95;background:#FAF5FF;padding:7px 9px;border-radius:6px;white-space:pre-wrap;">${escapeHtml(it.reasoning_content)}</div>` : ""}
-            ${cmdOrCode ? `<pre class="trace-code">${escapeHtml(cmdOrCode)}</pre>` : ""}
-            ${outTxt ? `<pre class="trace-output">${escapeHtml(outTxt)}</pre>` : ""}
-          </div>
+          </details>
         `;
       }).join("");
     }
@@ -1292,10 +1399,10 @@ _WEB_UI_HTML = """<!doctype html>
       return `
         <details class="trace-panel">
           <summary>
-            <span>查看 AI 思考过程、网页检索与核算脚本明细（共 ${items.length} 步）</span>
+            <span>查看 AI 思考过程、检索命令与代码终端执行明细（共 ${items.length} 步）</span>
             <span class="sub-muted">点击展开 ▾</span>
           </summary>
-          <div class="trace-body">${renderTraceRowsHtml(items)}</div>
+          <div class="trace-body">${renderTraceRowsHtml(items, { isLive: false })}</div>
         </details>
       `;
     }
@@ -1446,8 +1553,10 @@ _WEB_UI_HTML = """<!doctype html>
 
       let lastSeq = -1;
       let renderedCount = 0;
+      const userOpenMap = new Map();
+      let isRendering = false;
       while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await new Promise((resolve) => setTimeout(resolve, 180));
         const progRes = await fetch(`/api/runs/${encodeURIComponent(activeRunId)}/progress`);
         if (!progRes.ok) {
           throw new Error(`进度查询失败 (HTTP ${progRes.status})`);
@@ -1463,9 +1572,20 @@ _WEB_UI_HTML = """<!doctype html>
           lastSeq = seq;
           renderedCount = trace.length;
           if (renderedCount > 0) {
-            sumEl.textContent = `实时思考、检索与核算轨迹（已记录 ${renderedCount} 步）`;
-            bodyEl.innerHTML = renderTraceRowsHtml(trace);
-            scrollChatBottom();
+            const feed = document.getElementById("chat-feed");
+            const nearBottom = !feed || (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 150);
+            sumEl.textContent = `实时思考、命令执行与终端轨迹（已记录 ${renderedCount} 步，点击单步可展开明细）`;
+            isRendering = true;
+            bodyEl.innerHTML = renderTraceRowsHtml(trace, { isLive: true, openMap: userOpenMap });
+            bodyEl.querySelectorAll("details.trace-step-card[data-step-id]").forEach((det) => {
+              det.addEventListener("toggle", () => {
+                if (isRendering) return;
+                const sid = det.getAttribute("data-step-id");
+                if (sid) userOpenMap.set(sid, det.open);
+              });
+            });
+            isRendering = false;
+            if (nearBottom) scrollChatBottom();
           }
         }
         if (prog.status === "done") {
@@ -1582,9 +1702,16 @@ _WEB_UI_HTML = """<!doctype html>
         setStepperStage("plan");
         setStatus("已识别场景 · 等待批准计划", "warn");
         const plan = intr.plan || {};
-        const scenRaw = plan.scenario || "feature_launch";
+        const briefObj = intr.brief || {};
+        const scenRaw = intr.scenario || briefObj.scenario || plan.scenario || "feature_launch";
         const scenZh = SCENARIO_ZH[scenRaw] || scenRaw;
         const body = createAiBubble(`已制定第 ${escapeHtml(plan.plan_version || 1)} 版研究计划`, `识别场景：${scenZh}`);
+        const planSkuNames = (plan.candidate_skus || []).map((s) => String(s.sku_name || "").toLowerCase());
+        const ourProd = String(briefObj.our_product || "").trim();
+        const showConceptBanner = Boolean(ourProd && !planSkuNames.includes(ourProd.toLowerCase()));
+        const conceptBannerHtml = showConceptBanner
+          ? `<div style="margin-bottom:10px;padding:9px 12px;border-radius:8px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:12px;color:#1E3A8A;line-height:1.6;"><strong>🎯 待推导新品目标：</strong>${escapeHtml(ourProd)}（本品参数无需预先输入，系统将采集下方对标竞品的真实参数与价格带分布，为您反推立项配置建议）</div>`
+          : "";
         const skuRows = (plan.candidate_skus || []).map((s) => `
           <tr>
             <td><strong>${escapeHtml(s.sku_name)}</strong></td>
@@ -1603,6 +1730,7 @@ _WEB_UI_HTML = """<!doctype html>
           <div style="margin-bottom:10px;padding:9px 12px;border-radius:8px;background:var(--surface-soft);border:1px solid var(--border);font-size:12px;">
             <strong>改写后调研目标：</strong>${escapeHtml(intr.rewritten_prompt || "")}
           </div>
+          ${conceptBannerHtml}
           <table class="plan-table">
             <thead><tr><th>候选机型</th><th>定位角色</th><th>入选依据</th></tr></thead>
             <tbody>${skuRows || '<tr><td colspan="3">待定</td></tr>'}</tbody>
@@ -2125,7 +2253,29 @@ _WEB_UI_HTML = """<!doctype html>
       if (e.key === "[") document.body.classList.toggle("rail-collapsed");
     });
 
+    window.addEventListener("message", (event) => {
+      const msg = event && event.data;
+      if (!msg || msg.type !== "verispec:back_to_chat") return;
+      const rid = msg.run_id ? String(msg.run_id) : "";
+      if (rid && rid !== currentRunId) {
+        openHistoryChat(rid);
+      } else if (currentRunId) {
+        switchView("chat");
+      } else if (rid) {
+        openHistoryChat(rid);
+      } else {
+        switchView("new");
+      }
+    });
+
     refreshSidebarCounts();
+    const initRunId = new URLSearchParams(window.location.search).get("run_id");
+    if (initRunId) {
+      openHistoryChat(initRunId);
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState({}, "", "/");
+      }
+    }
   </script>
 </body>
 </html>
@@ -2201,14 +2351,24 @@ class WorkflowSessionManager:
         if formatted.get("status") == "interrupted" and intr:
             itype = intr.get("type")
             if itype == "plan_approval":
+                scen_code = str(
+                    intr.get("scenario")
+                    or (intr.get("brief") or {}).get("scenario")
+                    or (intr.get("plan") or {}).get("scenario")
+                    or ""
+                )
                 self._append_chat_event(
                     env,
                     role="assistant",
                     kind="plan",
                     title=f"已制定第 {intr.get('plan', {}).get('plan_version', 1)} 版研究计划",
-                    badge=str((intr.get("plan") or {}).get("scenario") or ""),
+                    badge=SCENARIO_LABELS.get(scen_code, scen_code),
                     text=str(intr.get("rewritten_prompt") or ""),
-                    payload={"plan": intr.get("plan") or {}},
+                    payload={
+                        "plan": intr.get("plan") or {},
+                        "brief": intr.get("brief") or {},
+                        "scenario": scen_code,
+                    },
                 )
             elif itype == "missing_data_resolution":
                 self._append_chat_event(
@@ -2405,6 +2565,9 @@ class WorkflowSessionManager:
         raw_request: str,
         *,
         brief_overrides: Optional[Dict[str, Any]] = None,
+        candidate_skus_hint: Optional[List[str]] = None,
+        initial_plan_version: int = 1,
+        reset_checkpoint: bool = False,
         auto_publish: bool = False,
         strict_llm: bool = False,
         run_id: Optional[str] = None,
@@ -2413,6 +2576,11 @@ class WorkflowSessionManager:
         run_id = run_id or f"ui_{uuid.uuid4().hex[:8]}"
         env = create_env_backend(run_id, runs_root=self.runs_root, env_backend=self.env_backend)
         saver, conn = create_sqlite_checkpointer(env)
+        if reset_checkpoint and hasattr(saver, "delete_thread"):
+            try:
+                saver.delete_thread(run_id)
+            except Exception:
+                pass
         graph = build_specaudit_graph(
             checkpointer=saver,
             store=self.memory_store.store,
@@ -2428,11 +2596,14 @@ class WorkflowSessionManager:
             "runs_root": self.runs_root,
             "env_backend": self.env_backend,
             "raw_request": raw_request,
+            "plan_version": max(1, int(initial_plan_version)),
             "memory_hint": memory_hint,
             "auto_publish_report": bool(auto_publish),
             "strict_llm": bool(strict_llm),
             "max_supplementation_rounds": 3,
         }
+        if candidate_skus_hint:
+            initial_state["candidate_skus_hint"] = [str(s) for s in candidate_skus_hint if str(s).strip()]
         if brief_overrides:
             initial_state["brief"] = dict(brief_overrides)
 
@@ -2570,6 +2741,40 @@ class WorkflowSessionManager:
             for s in (plan_dict.get("candidate_skus") or [])
             if isinstance(s, dict) and str(s.get("sku_name") or "").strip()
         ]
+        formatted_curr = self._format_response(run_id, state) if is_existing else {}
+        curr_intr = formatted_curr.get("interrupt") if formatted_curr.get("status") == "interrupted" else None
+        curr_intr_type = str((curr_intr or {}).get("type") or "")
+
+        if (
+            curr_intr_type == "missing_data_resolution"
+            and force_action is None
+            and not clean_msg.endswith(("?", "？", "吗", "呢"))
+            and any(
+                tok in clean_msg
+                for tok in (
+                    "无法确定",
+                    "没有参数",
+                    "不知道参数",
+                    "探索新品",
+                    "探索参数",
+                    "确定新品的参数",
+                    "反推",
+                    "跳过",
+                    "不用补",
+                    "直接生成",
+                    "已有数据",
+                    "现有数据",
+                    "继续生成",
+                    "直接出报告",
+                )
+            )
+        ):
+            updated_brief = dict(state.get("brief") or {})
+            if any(tok in clean_msg for tok in ("目的", "确定新品", "探索新品", "反推")):
+                updated_brief["core_decision"] = clean_msg
+                updated_brief["scenario"] = "new_product_pitch"
+            self._append_chat_event(env, role="user", kind="prompt", title="用户补充说明", text=clean_msg)
+            return self.resume_run(run_id, {"action": "proceed_partial", "updated_brief": updated_brief})
 
         if force_action == "chat_or_explore":
             decision = RouterDecision(action="chat_or_explore", reason="用户选择自由交流")
@@ -2602,34 +2807,63 @@ class WorkflowSessionManager:
                     }
                 )
 
+            last_r_live = ""
+            r_done_emitted = False
+
             def _on_adv_delta(delta: Dict[str, Any]) -> None:
+                nonlocal last_r_live, r_done_emitted
                 if progress_cb is None:
                     return
                 r_live = str(delta.get("reasoning_content") or "").strip()
                 c_live = str(delta.get("content") or "").strip()
-                if not (r_live or c_live):
+                if r_live:
+                    last_r_live = r_live
+                if r_live and not c_live:
+                    progress_cb(
+                        {
+                            "phase_text": "研究顾问正在思考分析…",
+                            "trace_item": {
+                                "step_id": "advisor_live_cot",
+                                "round": 0,
+                                "step_type": "reasoning",
+                                "status": "running",
+                                "title": "研究顾问 · 思考推演",
+                                "reasoning_content": r_live,
+                                "tool_name": "",
+                                "tool_args": {},
+                                "code": "",
+                                "command": "",
+                                "stdout": "",
+                                "stderr": "",
+                                "exit_code": None,
+                                "duration_ms": 0,
+                                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            },
+                        }
+                    )
                     return
-                progress_cb(
-                    {
-                        "phase_text": "研究顾问正在回复中…",
-                        "trace_item": {
+                if c_live:
+                    payload: Dict[str, Any] = {"phase_text": "正在整理研究顾问回复…"}
+                    if last_r_live and not r_done_emitted:
+                        r_done_emitted = True
+                        payload["trace_item"] = {
                             "step_id": "advisor_live_cot",
                             "round": 0,
                             "step_type": "reasoning",
-                            "title": "研究顾问 · 实时思考",
-                            "reasoning_content": r_live or "正在梳理回复内容…",
+                            "status": "success",
+                            "title": "研究顾问 · 思考推演",
+                            "reasoning_content": last_r_live,
                             "tool_name": "",
                             "tool_args": {},
                             "code": "",
                             "command": "",
-                            "stdout": c_live[:300] if c_live else "",
+                            "stdout": "",
                             "stderr": "",
                             "exit_code": 0,
                             "duration_ms": 0,
                             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                        },
-                    }
-                )
+                        }
+                    progress_cb(payload)
 
             with llm_stream_context(_on_adv_delta if progress_cb is not None else None):
                 adv = run_advisor_turn(
@@ -2642,6 +2876,29 @@ class WorkflowSessionManager:
                     memory_hint=memory_hint,
                     llm_client=self.llm_client,
                     searcher=self.searcher,
+                )
+            if progress_cb is not None and last_r_live and not r_done_emitted:
+                progress_cb(
+                    {
+                        "phase_text": "正在整理研究顾问回复…",
+                        "trace_item": {
+                            "step_id": "advisor_live_cot",
+                            "round": 0,
+                            "step_type": "reasoning",
+                            "status": "success",
+                            "title": "研究顾问 · 思考推演",
+                            "reasoning_content": last_r_live,
+                            "tool_name": "",
+                            "tool_args": {},
+                            "code": "",
+                            "command": "",
+                            "stdout": "",
+                            "stderr": "",
+                            "exit_code": 0,
+                            "duration_ms": 0,
+                            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        },
+                    }
                 )
 
             self._append_chat_event(
@@ -2672,7 +2929,20 @@ class WorkflowSessionManager:
                 for m in chat_history
                 if m.get("role") == "user" and str(m.get("text") or "").strip()
             ]
-            combined_req = "；".join(prior_prompts + [clean_msg]) if prior_prompts else clean_msg
+            combined_req = (
+                f"【前期对话背景】{'；'.join(prior_prompts[-3:])}\n【最新确认调研目标（最高优先级，以此为准）】{clean_msg}"
+                if prior_prompts
+                else clean_msg
+            )
+            preserved_skus = [
+                s
+                for s in existing_skus
+                if not is_hypothetical_concept_sku(
+                    s,
+                    scenario="new_product_pitch",
+                    context_text=clean_msg,
+                )
+            ]
             with self._lock:
                 old_sess = self._sessions.pop(run_id, None)
             if old_sess is not None:
@@ -2680,9 +2950,20 @@ class WorkflowSessionManager:
                     old_sess["conn"].close()
                 except Exception:
                     pass
+            for rel_ckpt in ("db/checkpoints.sqlite", "db/checkpoints.sqlite-wal", "db/checkpoints.sqlite-shm"):
+                ckpt_p = env.workspace_root / rel_ckpt
+                if ckpt_p.exists():
+                    try:
+                        ckpt_p.unlink()
+                    except Exception:
+                        pass
+            next_plan_version = int(state.get("plan_version") or 1) + 1 if is_existing else 1
             return self.start_run(
                 combined_req,
                 brief_overrides=plan_seed,
+                candidate_skus_hint=preserved_skus or None,
+                initial_plan_version=next_plan_version,
+                reset_checkpoint=is_existing,
                 auto_publish=True,
                 strict_llm=strict_llm,
                 run_id=run_id,
@@ -2823,14 +3104,19 @@ class WorkflowSessionManager:
 
     def start_async_resume(self, run_id: str, resume_payload: Any) -> Dict[str, Any]:
         """Launch resume_run in a background thread and track live progress."""
-        self._get_or_rehydrate_session(run_id)
+        sess = self._get_or_rehydrate_session(run_id)
+        prior_trace: List[Dict[str, Any]] = []
+        if isinstance(resume_payload, dict) and resume_payload.get("action"):
+            raw_prior = sess["last_state"].get("agent_trace") or []
+            if isinstance(raw_prior, list):
+                prior_trace = [dict(item) for item in raw_prior if isinstance(item, dict)]
         with self._lock:
             self._jobs[run_id] = {
                 "run_id": run_id,
                 "status": "running",
                 "seq": 1,
                 "phase_text": "正在启动竞品检索与分析任务…",
-                "live_trace": [],
+                "live_trace": prior_trace,
                 "result": None,
                 "error": None,
             }
@@ -3064,38 +3350,69 @@ class WorkflowSessionManager:
 
         writer = ReportWriterAgent(llm_client=self.llm_client)
 
+        last_followup_r = ""
+        followup_r_done = False
+
         def _on_followup_delta(delta: Dict[str, Any]) -> None:
+            nonlocal last_followup_r, followup_r_done
             if progress_cb is None:
                 return
             r_live = str(delta.get("reasoning_content") or "").strip()
             c_live = str(delta.get("content") or "").strip()
-            if not (r_live or c_live):
+            if r_live:
+                last_followup_r = r_live
+            if r_live and not c_live:
+                progress_cb(
+                    {
+                        "phase_text": "正在思考修订策略…",
+                        "trace_item": {
+                            "step_id": "followup_writer_live_cot",
+                            "round": 0,
+                            "step_type": "reasoning",
+                            "status": "running",
+                            "title": "多轮追问改稿 · 思考推演",
+                            "reasoning_content": r_live,
+                            "tool_name": "",
+                            "tool_args": {},
+                            "code": "",
+                            "command": "",
+                            "stdout": "",
+                            "stderr": "",
+                            "exit_code": None,
+                            "duration_ms": 0,
+                            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        },
+                    }
+                )
                 return
-            progress_cb(
-                {
-                    "phase_text": (
-                        f"正在根据您的要求修订报告（已生成 {len(c_live)} 字）…"
-                        if c_live
-                        else "正在思考修订策略…"
-                    ),
-                    "trace_item": {
+            if c_live:
+                headings = re.findall(r'"heading"\s*:\s*"([^"]+)"', c_live)
+                phase_msg = (
+                    f"正在修订章节：{headings[-1]}…"
+                    if headings
+                    else "正在整理修订后的报告章节…"
+                )
+                payload: Dict[str, Any] = {"phase_text": phase_msg}
+                if last_followup_r and not followup_r_done:
+                    followup_r_done = True
+                    payload["trace_item"] = {
                         "step_id": "followup_writer_live_cot",
                         "round": 0,
                         "step_type": "reasoning",
-                        "title": "多轮追问改稿 · 实时思考与撰稿",
-                        "reasoning_content": r_live or "正在修订报告结构与章节内容…",
+                        "status": "success",
+                        "title": "多轮追问改稿 · 思考推演",
+                        "reasoning_content": last_followup_r,
                         "tool_name": "",
                         "tool_args": {},
                         "code": "",
                         "command": "",
-                        "stdout": f"正在输出修订正文（已生成 {len(c_live)} 字符）…" if c_live else "",
+                        "stdout": "",
                         "stderr": "",
                         "exit_code": 0,
                         "duration_ms": 0,
                         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    },
-                }
-            )
+                    }
+                progress_cb(payload)
 
         with llm_stream_context(_on_followup_delta if progress_cb is not None else None):
             revised_wr = writer.revise_report(
@@ -3110,6 +3427,29 @@ class WorkflowSessionManager:
                 recommendations=recommendations,
                 analysis_gaps=analysis_gaps,
                 strict_llm=strict_llm,
+            )
+        if progress_cb is not None and last_followup_r and not followup_r_done:
+            progress_cb(
+                {
+                    "phase_text": "正在整理修订后的报告章节…",
+                    "trace_item": {
+                        "step_id": "followup_writer_live_cot",
+                        "round": 0,
+                        "step_type": "reasoning",
+                        "status": "success",
+                        "title": "多轮追问改稿 · 思考推演",
+                        "reasoning_content": last_followup_r,
+                        "tool_name": "",
+                        "tool_args": {},
+                        "code": "",
+                        "command": "",
+                        "stdout": "",
+                        "stderr": "",
+                        "exit_code": 0,
+                        "duration_ms": 0,
+                        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    },
+                }
             )
         if writer.last_reasoning_content:
             agent_trace.append(
@@ -3289,6 +3629,53 @@ class WorkflowSessionManager:
             return None
         return candidate
 
+    @staticmethod
+    def _upgrade_workbench_html(html_text: str) -> str:
+        """Ensure legacy exported workbench HTML renders vertical TOC and Back-to-Chat button."""
+        out = html_text
+        old_toc_css = (
+            ".article-toc-links {\n"
+            "      display: grid;\n"
+            "      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));\n"
+            "      gap: 6px 14px;\n"
+            "    }"
+        )
+        new_toc_css = (
+            ".article-toc-links {\n"
+            "      display: flex;\n"
+            "      flex-direction: column;\n"
+            "      gap: 6px;\n"
+            "    }"
+        )
+        if old_toc_css in out:
+            out = out.replace(old_toc_css, new_toc_css, 1)
+        elif ".article-toc-links" in out and "flex-direction: column" not in out and "</head>" in out:
+            head, tail = out.rsplit("</head>", 1)
+            out = f"{head}<style>.article-toc-links{{display:flex!important;flex-direction:column!important;gap:6px!important;}}</style></head>{tail}"
+        if 'id="back-to-chat-btn"' not in out and '<button type="button" class="btn-outline" id="export-xlsx-btn">' in out and "</body>" in out:
+            out = out.replace(
+                '<button type="button" class="btn-outline" id="export-xlsx-btn">',
+                '<button type="button" class="btn-outline" id="back-to-chat-btn">← 返回聊天</button>\n      <button type="button" class="btn-outline" id="export-xlsx-btn">',
+                1,
+            )
+            back_script = (
+                "<script>(function(){"
+                "var b=document.getElementById('back-to-chat-btn');"
+                "if(!b)return;"
+                "b.addEventListener('click',function(){"
+                "var rid='';try{var el=document.getElementById('specaudit-payload');"
+                "if(el){rid=String((JSON.parse(el.textContent||'{}')).run_id||'');}}catch(e){}"
+                "if(window.self!==window.top&&window.parent){"
+                "window.parent.postMessage({type:'verispec:back_to_chat',run_id:rid},'*');return;}"
+                "if(window.location.protocol==='http:'||window.location.protocol==='https:'){"
+                "window.location.href=rid?'/?run_id='+encodeURIComponent(rid):'/';return;}"
+                "if(window.history.length>1){window.history.back();}"
+                "});})();</script></body>"
+            )
+            head, tail = out.rsplit("</body>", 1)
+            out = f"{head}{back_script}{tail}"
+        return out
+
     def get_workbench_html(self, run_id: str) -> str:
         with self._lock:
             sess = self._sessions.get(run_id)
@@ -3297,7 +3684,7 @@ class WorkflowSessionManager:
             for key in ("published_workbench_path", "draft_workbench_path"):
                 p = state.get(key)
                 if p and Path(p).exists():
-                    return Path(p).read_text(encoding="utf-8")
+                    return self._upgrade_workbench_html(Path(p).read_text(encoding="utf-8"))
             return "<html><body><p>工作台 HTML 尚未生成。</p></body></html>"
         run_dir = self._find_run_dir(run_id)
         if run_dir is None:
@@ -3307,7 +3694,7 @@ class WorkflowSessionManager:
             ("published_workbench_v*.html", "draft_workbench_v*.html"),
         )
         if picked is not None and picked.exists():
-            return picked.read_text(encoding="utf-8")
+            return self._upgrade_workbench_html(picked.read_text(encoding="utf-8"))
         return "<html><body><p>工作台 HTML 尚未生成。</p></body></html>"
 
     def list_runs(self) -> List[Dict[str, Any]]:

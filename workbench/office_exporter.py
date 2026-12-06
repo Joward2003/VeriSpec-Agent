@@ -22,6 +22,7 @@ from core.schemas import (
 )
 from core.synthesizer import SCENARIO_LABELS, first_nonempty_line
 from core.verifier import is_claim_exportable, is_claim_publishable
+from core.voc_analysis import analyze_voc
 from core.writer_agent import strip_internal_ref_tokens
 
 _INVALID_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -891,7 +892,25 @@ def export_report_docx(
             lead_p = _scrub(ch.get("lead_paragraph") or "").strip()
             if lead_p:
                 body_parts.append(_docx_p(_docx_run(lead_p, color="1F2937", size_half_pts=20), space_after=90))
-            if chart_png is not None and not chart_placed:
+            if ch.get("chart_key") == "voc_sentiment":
+                voc = analyze_voc(env, ctx["evidences"])
+                body_parts.append(_docx_p(_docx_run(voc["summary"], bold=True)))
+                if voc["rows"]:
+                    body_parts.append(_docx_table(
+                        ["讨论主题", "提及样本", "有赞数记录的样本", "已记录赞数合计"],
+                        [[r["topic"], str(r["count"]), str(r["rated"]), str(r["likes"] if r["rated"] else "未记录")] for r in voc["rows"]],
+                        [2100, 1700, 2800, 2400],
+                    ))
+                    body_parts.append(_docx_p(_docx_run("按机型与正文去重，非结构化帖子按文本片段统计。主题可重叠，提及不代表负评。", size_half_pts=17)))
+                for q in voc["quotes"]:
+                    link = _register_link(ctx["ev_by_id"][q["source"]].original_url)
+                    label = _scrub(q["sku"]) + " · " + q["topic"]
+                    excerpt = ("…" if q["before"] else "") + _scrub(q["text"]) + ("…" if q["after"] else "")
+                    body_parts.append(_docx_p(
+                        (_docx_hyperlink(link, label) if link else _docx_run(label))
+                        + _docx_run(f"  “{excerpt}”"), shading_fill="F1F5F9",
+                    ))
+            elif chart_png is not None and not chart_placed:
                 ck = ch.get("chart_key")
                 if ck in {"price_comparison", "battery_charging"} or sec_idx == min(1, len(sections_list) - 1):
                     body_parts.append(_docx_p(chart_drawing_xml, align="center", space_after=60))

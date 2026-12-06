@@ -402,9 +402,9 @@
       margin-bottom: 8px;
     }
     .article-toc-links {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 6px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
     }
     .article-toc-links a {
       font-size: 13px;
@@ -479,6 +479,26 @@
       text-align: center;
     }
 
+    .voc-panel { line-height: 1.65; font-size: 14px; overflow-wrap: anywhere; }
+    .voc-panel h4 { font-size: 18px; margin: 0; }
+    .voc-panel h5 { margin: 14px 0 8px; font-size: 14px; }
+    .voc-panel p { margin: 6px 0; }
+    .voc-grid, .voc-cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+    .voc-panel table { width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .voc-panel :is(th,td) { padding: 5px 2px; white-space: normal; background: transparent; text-align: left; border: 0; }
+    .voc-panel td:last-child { text-align: right; color: #0f766e; }
+    .voc-meter { background: #e2e8f0; min-width: 48px; border-radius: 3px; }
+    .voc-meter i { display: block; height: 8px; background: #2459c8; border-radius: inherit; }
+    .voc-cloud { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 14px; line-height: 1.4; color: #184da3; font-weight: 650; }
+    .voc-cloud span { white-space: nowrap; }
+    .voc-cloud span:nth-child(even) { color: #0f766e; }
+    .voc-cloud small { font-size: 11px; margin-left: 3px; color: #52647c; }
+    .voc-panel figcaption, .voc-panel footer { color: #53657a; font-size: 12px; margin-top: 10px; }
+    .voc-cards { grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); }
+    .voc-panel blockquote { display: flex; flex-direction: column; background: white; border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 0; break-inside: avoid; }
+    .voc-panel blockquote header, .voc-panel blockquote footer { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font-size: 12px; }
+    .voc-panel blockquote footer { margin-top: auto; justify-content: space-between; }
+    .voc-panel blockquote strong { color: #184da3; }
     /* Cards & Claim Rows */
     .card {
       background: var(--surface);
@@ -1025,10 +1045,11 @@
     </main>
   </div>
 
-  <!-- Clean 2-Button Fixed Footer -->
+  <!-- Clean Fixed Footer -->
   <footer class="footer-bar">
     <div class="footer-status" id="footer-audit-summary">正在汇总报告数据…</div>
     <div class="footer-actions">
+      <button type="button" class="btn-outline" id="back-to-chat-btn">← 返回聊天</button>
       <button type="button" class="btn-outline" id="export-xlsx-btn">导出 Excel 底稿</button>
 
       <div style="position:relative;">
@@ -1360,38 +1381,33 @@
           `;
         }
         if (chartKey === "voc_sentiment") {
-          const evVals = Object.values(evidenceMeta);
-          const specN = evVals.filter((e) => e.source_type === "official_spec" || e.source_type === "spec").length;
-          const labN = evVals.filter((e) => e.source_type === "lab_test").length;
-          const revN = evVals.filter((e) => ["review", "ecommerce_review", "community_post"].includes(e.source_type)).length;
-          const verifiedN = claims.filter((c) => {
-            const v = c.verification || {};
-            return v.source_exists && v.quote_exact_match && isSemSupported(v);
-          }).length;
-          const bars = [
-            { label: "官方规格信源", val: specN, color: "#2459C8" },
-            { label: "第三方实测信源", val: labN, color: "#0F766E" },
-            { label: "社区与用户口碑", val: revN, color: "#D97706" },
-            { label: "已核验分析结论", val: verifiedN, color: "#16A34A" }
-          ];
-          const maxV = Math.max(1, ...bars.map((b) => b.val));
-          const svgRows = bars.map((b, i) => {
-            const y = 20 + i * 32;
-            const w = b.val ? Math.max(16, Math.round((b.val / maxV) * 320)) : 4;
-            return `
-              <text x="12" y="${y + 15}" font-size="12" font-weight="700" fill="#0F172A">${b.label}</text>
-              <rect x="155" y="${y + 2}" width="${w}" height="18" rx="4" fill="${b.color}"/>
-              <text x="${165 + w}" y="${y + 15}" font-size="12" font-weight="700" fill="#334155">${b.val} 条</text>
-            `;
+          const voc = data.voc_analysis;
+          if (!voc?.rows?.length) return '<p class="card-sub">暂无可统计的口碑主题，需补充评论原文。</p>';
+          const cloud = voc.words.map(([word, count]) => {
+            const size = 13 + 19 * Math.sqrt(count / voc.words[0][1]);
+            return `<span style="font-size:${size}px">${escapeHtml(word)}<small>${count}</small></span>`;
           }).join("");
-          return `
-            <figure class="chart-figure">
-              <svg viewBox="0 0 600 155" width="100%" role="img" aria-label="信源类型与可审计结论分布图">
-                ${svgRows}
-              </svg>
-              <figcaption class="chart-caption">图：入库信源构成与核心维度覆盖分布</figcaption>
-            </figure>
-          `;
+          const rows = voc.rows.map(r => `
+            <tr><th scope="row">${escapeHtml(r.topic)}</th>
+              <td><div class="voc-meter"><i style="width:${100 * r.count / voc.rows[0].count}%"></i></div></td>
+              <td>${r.count} 条</td>
+              <td>${r.likes == null ? "未记录" : r.likes + " 赞 · " + r.rated + " 条有记录"}</td></tr>`).join("");
+          const cards = voc.quotes.map(q => {
+            const meta = evidenceMeta[q.source] || {};
+            const source = snapshots[q.source] ? `<button type="button" class="btn-sm article-src-jump" data-src="${escapeHtml(q.source)}" data-quote="${escapeHtml(q.text)}">查看快照 ↗</button>` : escapeHtml(q.source);
+            return `<blockquote><header><strong>${escapeHtml(q.topic)}</strong> · ${escapeHtml(q.sku)} ${q.likes == null ? "" : " · " + q.likes + " 赞"}</header>
+              <p>“${q.before ? "…" : ""}${escapeHtml(q.text)}${q.after ? "…" : ""}”</p>
+              <footer>${escapeHtml(meta.domain)} ${source}</footer></blockquote>`;
+          }).join("");
+          return `<figure class="chart-figure voc-panel">
+            <h4>评论里反复出现了什么？</h4>
+            <p>${escapeHtml(voc.summary)}</p>
+            <div class="voc-grid"><div><h5>主题提及与点赞</h5>
+            <table><tbody>${rows}</tbody></table></div>
+            <div><h5>原文关键词 · 提及条数</h5><div class="voc-cloud">${cloud}</div></div></div>
+            <figcaption>同机型相同正文去重，非结构化帖子按片段统计。同一主题每条只计一次，跨主题可重复。提及含好评和差评，问题线索按措辞匹配，赞数仅汇总有记录的样本。</figcaption>
+            <h5>代表性原文 · 优先展示重复问题与高赞反馈</h5>
+            <div class="voc-cards">${cards}</div></figure>`;
         }
         return "";
       }
@@ -1463,7 +1479,7 @@
             const sid = btn.getAttribute("data-src");
             if (!sid) return;
             switchNav("audit");
-            openSourceSnapshot(sid, "");
+            openSourceSnapshot(sid, btn.getAttribute("data-quote") || "");
           });
         });
       }
@@ -2008,6 +2024,21 @@
           return;
         }
         window.print();
+      });
+
+      document.getElementById("back-to-chat-btn").addEventListener("click", () => {
+        const rid = (data && data.run_id) ? String(data.run_id) : "";
+        if (window.self !== window.top && window.parent) {
+          window.parent.postMessage({ type: "verispec:back_to_chat", run_id: rid }, "*");
+          return;
+        }
+        if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+          window.location.href = rid ? `/?run_id=${encodeURIComponent(rid)}` : "/";
+          return;
+        }
+        if (window.history.length > 1) {
+          window.history.back();
+        }
       });
 
       document.getElementById("export-pdf-btn").addEventListener("click", () => {
